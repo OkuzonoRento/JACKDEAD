@@ -17,8 +17,12 @@ public enum GameSound
     Creak1, Creak2, FarBell,
     // 追跡
     ChaseStinger,
-    // ここから下は、くり返す曲
-    MusicTitle, MusicAmbience, MusicChase, Heartbeat
+    // 装備・病院
+    Vend, Heal, Drink, ScanSweep, SurgeryAssemble, SurgeryDone,
+    // 銃
+    Gunshot, DryFire, ReloadOpen, ReloadClose,
+    // ここから下は、くり返す音（曲・投げたラジオ）
+    MusicTitle, MusicAmbience, MusicChase, Heartbeat, RadioTune
 }
 
 /// <summary>
@@ -73,6 +77,17 @@ public static class GameSynth
             case GameSound.Creak2: return Creak(402, 215f, 1.6f);
             case GameSound.FarBell: return FarBell();
             case GameSound.ChaseStinger: return ChaseStinger();
+            case GameSound.Vend: return Vend();
+            case GameSound.Heal: return Heal();
+            case GameSound.Drink: return Drink();
+            case GameSound.ScanSweep: return ScanSweep();
+            case GameSound.SurgeryAssemble: return SurgeryAssemble();
+            case GameSound.SurgeryDone: return SurgeryDone();
+            case GameSound.RadioTune: return RadioTune();
+            case GameSound.Gunshot: return Gunshot();
+            case GameSound.DryFire: return DryFire();
+            case GameSound.ReloadOpen: return ReloadOpen();
+            case GameSound.ReloadClose: return ReloadClose();
             case GameSound.MusicTitle: return MusicTitle();
             case GameSound.MusicAmbience: return MusicAmbience();
             case GameSound.MusicChase: return MusicChase();
@@ -457,6 +472,165 @@ public static class GameSynth
         SynthKit.Thud(d, 0f, 150f, 30f, 0.9f, 1.2f);
         SynthKit.Reverb(d, 0.35f, 0.8f);
         return SynthKit.Finish(d, 0.5f, 1.1f, 0.5f);
+    }
+
+    // ───────── 装備・病院 ─────────
+
+    private static float[] Vend()
+    {
+        // 硬貨が落ち、古いモーターが回って、品物がごとんと出る
+        float[] d = SynthKit.New(1.5f);
+        Random r = new Random(601);
+        SynthKit.Coin(d, r, 0f, 0.5f, 0.9f);
+        SynthKit.Coin(d, r, 0.12f, 0.35f, 0.72f);
+        SynthKit.Strings(d, 0.22f, 0.62f, 92f, 0.3f, 900f, 0.05f, 0.1f, 28f);
+        SynthKit.Thud(d, 0.9f, 170f, 55f, 0.28f, 1f);
+        SynthKit.Knock(d, r, 0.905f, 240f, 0.05f, 0.7f);
+        SynthKit.Knock(d, r, 1.04f, 310f, 0.03f, 0.35f);
+        SynthKit.Reverb(d, 0.2f, 0.74f);
+        return SynthKit.Finish(d, 0.6f, 1.15f, 0.1f);
+    }
+
+    private static float[] Heal()
+    {
+        float[] d = SynthKit.New(1.1f);
+        Random r = new Random(603);
+        SynthKit.Whoosh(d, r, 0f, 0.3f, 0.25f, 400f, 2400f);
+        int[] notes = { 3, 7, 10, 15 };
+        for (int i = 0; i < notes.Length; i++) SynthKit.MusicBox(d, 0.08f + i * 0.09f, N(notes[i]), 0.3f, 0.4f, -0.05f);
+        SynthKit.Reverb(d, 0.3f, 0.78f);
+        return SynthKit.Finish(d, 0.45f, 1f, 0.15f);
+    }
+
+    private static float[] Drink()
+    {
+        // 缶を開ける音と、炭酸
+        float[] d = SynthKit.New(1.2f);
+        Random r = new Random(605);
+        SynthKit.Knock(d, r, 0f, 900f, 0.012f, 0.8f);
+        SynthKit.Noise(d, r, 0.01f, 0.5f, 0.45f, 9000f, 2500f, 0.002f, 7f);
+        for (int i = 0; i < 3; i++) SynthKit.Thud(d, 0.46f + i * 0.17f, 260f - i * 18f, 150f, 0.09f, 0.65f);
+        SynthKit.Reverb(d, 0.12f, 0.7f);
+        return SynthKit.Finish(d, 0.5f, 1f, 0.1f);
+    }
+
+    private static float[] ScanSweep()
+    {
+        // 下から上へ走る光：だんだん高くなる電子音と、刻む音（スキャンの長さ 2.6 秒）
+        float[] d = SynthKit.New(2.9f);
+        Random r = new Random(607);
+        SynthKit.Tone(d, 0f, 2.6f, 190f, 620f, 0.3f, 0.2f, 0.25f);
+        SynthKit.Tone(d, 0f, 2.6f, 383f, 1246f, 0.12f, 0.4f, 0.35f);
+        for (int i = 0; i < 13; i++) SynthKit.Tone(d, i * 0.2f, 0.05f, 1500f + i * 70f, 1500f + i * 70f, 0.16f, 0.002f, 40f);
+        SynthKit.Noise(d, r, 0f, 2.6f, 0.07f, 3000f, 600f, 0.3f, 0.4f);
+        SynthKit.MusicBox(d, 2.62f, N(15), 0.16f, 0.5f, 0f);
+        SynthKit.Reverb(d, 0.25f, 0.76f);
+        return SynthKit.Finish(d, 0.45f, 1f, 0.1f);
+    }
+
+    private static float[] SurgeryAssemble()
+    {
+        // 光の粒が積み上がっていく：細かい高い音と、うなる機械（手術の長さ 3.5 秒）
+        float[] d = SynthKit.New(3.8f);
+        Random r = new Random(609);
+        SynthKit.Strings(d, 0f, 3.4f, 74f, 0.22f, 520f, 0.4f, 0.5f, 14f);
+        SynthKit.Tone(d, 0f, 3.4f, 900f, 340f, 0.08f, 0.5f, 0.2f);
+        for (int i = 0; i < 62; i++)
+        {
+            float at = i * 0.054f;
+            float f = 2600f - i * 24f + (float)r.NextDouble() * 500f;
+            SynthKit.Partials(d, at, f, 0.03f, 0.16f, new[] { 1f, 1.5f }, new[] { 0.7f, 0.3f }, 0.001f);
+        }
+        SynthKit.Reverb(d, 0.3f, 0.78f);
+        return SynthKit.Finish(d, 0.45f, 1.05f, 0.2f);
+    }
+
+    private static float[] SurgeryDone()
+    {
+        float[] d = SynthKit.New(1.6f);
+        Random r = new Random(611);
+        SynthKit.Thud(d, 0f, 200f, 60f, 0.3f, 0.8f);
+        foreach (int note in new[] { 3, 10, 15 }) SynthKit.MusicBox(d, 0.04f, N(note), 0.55f, 0.35f, -0.04f);
+        SynthKit.Noise(d, r, 0f, 0.4f, 0.2f, 8000f, 1500f, 0.001f, 12f);
+        SynthKit.Reverb(d, 0.35f, 0.8f);
+        return SynthKit.Finish(d, 0.5f, 1.05f, 0.3f);
+    }
+
+    // ───────── 銃 ─────────
+
+    private static float[] Gunshot()
+    {
+        // 腹に響く爆音と、鋭い破裂、遠くへ抜ける響き
+        float[] d = SynthKit.New(1.6f);
+        Random r = new Random(621);
+        SynthKit.Thud(d, 0f, 220f, 34f, 0.5f, 1.5f);
+        SynthKit.Noise(d, r, 0f, 0.12f, 1.4f, 7500f, 400f, 0.0004f, 30f);
+        SynthKit.Noise(d, r, 0.005f, 0.55f, 0.75f, 2200f, 80f, 0.001f, 9f);
+        SynthKit.Knock(d, r, 0f, 150f, 0.05f, 0.8f);
+        SynthKit.Reverb(d, 0.4f, 0.82f);
+        return SynthKit.Finish(d, 0.9f, 2.2f, 0.3f);
+    }
+
+    private static float[] DryFire()
+    {
+        float[] d = SynthKit.New(0.18f);
+        Random r = new Random(623);
+        SynthKit.Knock(d, r, 0f, 1500f, 0.008f, 0.8f);
+        SynthKit.Coin(d, r, 0.004f, 0.35f, 0.8f);
+        return SynthKit.Finish(d, 0.4f, 1f, 0.03f);
+    }
+
+    private static float[] ReloadOpen()
+    {
+        // 銃身を折って、空の薬莢が落ち、弾を1発差し込む
+        float[] d = SynthKit.New(1.2f);
+        Random r = new Random(625);
+        SynthKit.Knock(d, r, 0f, 420f, 0.03f, 0.9f);
+        SynthKit.Coin(d, r, 0.03f, 0.4f, 0.55f);
+        SynthKit.Coin(d, r, 0.38f, 0.3f, 0.9f);
+        SynthKit.Coin(d, r, 0.47f, 0.2f, 1.05f);
+        SynthKit.Knock(d, r, 0.82f, 320f, 0.03f, 0.65f);
+        SynthKit.Reverb(d, 0.15f, 0.72f);
+        return SynthKit.Finish(d, 0.5f, 1.1f, 0.08f);
+    }
+
+    private static float[] ReloadClose()
+    {
+        float[] d = SynthKit.New(0.4f);
+        Random r = new Random(627);
+        SynthKit.Knock(d, r, 0f, 260f, 0.05f, 1f);
+        SynthKit.Coin(d, r, 0.004f, 0.5f, 0.62f);
+        SynthKit.Thud(d, 0f, 160f, 80f, 0.1f, 0.5f);
+        SynthKit.Reverb(d, 0.15f, 0.72f);
+        return SynthKit.Finish(d, 0.55f, 1.2f, 0.08f);
+    }
+
+    /// <summary>投げたラジオ：雑音まじりの、こもった古いワルツ（くり返し）</summary>
+    private static float[] RadioTune()
+    {
+        const float beat = 0.28f;
+        int[] melody =
+        {
+            7, 12, 15, 14, 99, 12,   10, 14, 17, 15, 99, 14,
+            12, 15, 19, 17, 99, 15,   14, 12, 11, 12, 99, 99
+        };
+        float[] d = SynthKit.New(beat * melody.Length);
+        Random r = new Random(613);
+        for (int i = 0; i < melody.Length; i++)
+        {
+            if (melody[i] == 99) continue;
+            SynthKit.Strings(d, i * beat, beat * 1.3f, N(melody[i]), 0.34f, 3200f, 0.02f, 0.08f, 6f, true);
+        }
+        int[] roots = { -12, -14, -9, -10 };
+        for (int i = 0; i < melody.Length; i += 3)
+            SynthKit.Thud(d, i * beat, N(roots[i / 6]), N(roots[i / 6]) * 0.7f, 0.2f, 0.45f, true);
+        SynthKit.BandPass(d, 1100f, 0.8f); // 小さなスピーカー
+        float[] noise = SynthKit.New(beat * melody.Length);
+        SynthKit.Noise(noise, r, 0f, beat * melody.Length, 0.1f, 5000f, 900f, 0.01f, 0f, true);
+        for (int i = 0; i < 22; i++)
+            SynthKit.Noise(noise, r, (float)r.NextDouble() * beat * melody.Length, 0.02f, 0.35f, 6000f, 1200f, 0.001f, 160f, true);
+        SynthKit.Mix(d, noise, 0f, 1f);
+        return SynthKit.Finish(d, 0.5f, 1.4f, 0f);
     }
 
     // ───────── 曲（くり返し） ─────────

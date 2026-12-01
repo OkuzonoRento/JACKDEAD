@@ -1,0 +1,30 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: a9e60a0dda033594cbfa100b3e09b505, type: 3}
+  m_Name: Equip_Ammo
+  m_EditorClassIdentifier: Assembly-CSharp::ItemDataAsset
+  kind: 7
+  power: 0
+  capacity: 1
+  amount: 60
+  itemName: "\u6563\u5F3E"
+  itemIcon: {fileID: 21300000, guid: 8fbad1349d23f7f449cc0fd642e48b86, type: 3}
+  itemWeight: 0.1
+  itemPrefab: {fileID: 6715244453333859293, guid: 5e6249a61179bba488cde5b60947555a, type: 3}
+  fragility: 1
+  playerStunSeconds: 0
+  enemyStunSeconds: 0
+  heldLightIntensity: 1
+  heldLightRange: 1
+  heldLightAngle: 1
+  requiredHoldTime: 0.5
+  isBomb: 0

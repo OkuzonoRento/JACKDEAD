@@ -62,6 +62,9 @@ public class PlayerInteraction : MonoBehaviour
     private InputAction useAction;
     private InputAction dropAction;
 
+    /// <summary>左クリックで操作する物（画面）を狙っている（銃は撃たない）</summary>
+    public bool ClickTargeted => currentInteractable is IClickInteractable && currentInteractable.CanInteract();
+
     private void Awake()
     {
         mainCamera = Camera.main;
@@ -102,8 +105,9 @@ public class PlayerInteraction : MonoBehaviour
         PlayerController owner = GetComponentInParent<PlayerController>();
         PlayerMovement stunnedCheck = owner != null ? owner.GetComponent<PlayerMovement>() : null;
         ItemHighlight.Apply(itemGlow);
-        // 人体賭博のパネルを触っている間は、照準を消す
-        if (reticleImage != null && reticleImage.enabled == WorldScreen.IsOpen) reticleImage.enabled = !WorldScreen.IsOpen;
+        // 画面を触っている間と、地図を見ている間は、照準を消す
+        bool hideReticle = WorldScreen.IsOpen || MapScreen.IsOpen;
+        if (reticleImage != null && reticleImage.enabled == hideReticle) reticleImage.enabled = !hideReticle;
         if (owner != null && owner.IsSpectating)
         {
             ItemHighlight.SetFocus(null);

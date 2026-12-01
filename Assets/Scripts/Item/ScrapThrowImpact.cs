@@ -41,7 +41,7 @@ public class ThrowImpactSettings
 }
 
 /// <summary>
-/// 投げたスクラップ（爆弾以外）が何かにぶつかったときの処理。
+/// 投げたスクラップ（爆弾以外）とスタンガンが何かにぶつかったときの処理。
 /// ・まだ床や壁に当たっていない（直撃）なら、プレイヤーは少しスタンし、敵はスタンしてダメージを受ける
 /// ・金額が減る処理は、投げたかどうかに関係なく ScrapDamage が行う
 /// 投げた本人のPCだけに付ける（結果は GameplaySync が全員へ伝える）。物が止まったら外す。
@@ -109,8 +109,9 @@ public class ScrapThrowImpact : MonoBehaviour
         {
             if (hard && !bounced && hitTargets.Add(enemy.GetInstanceID()))
             {
-                float damage = Mathf.Min(settings.enemyMaxDamage,
-                    (settings.enemyBaseDamage + item.ItemData.ItemWeight * settings.enemyDamagePerKg) * Mathf.Lerp(0.5f, 1f, strength));
+                // 装備（スタンガン）は、しびれさせるだけで、ダメージはない
+                float damage = data.IsEquipment ? 0f : Mathf.Min(settings.enemyMaxDamage,
+                    (settings.enemyBaseDamage + data.ItemWeight * settings.enemyDamagePerKg) * Mathf.Lerp(0.5f, 1f, strength));
                 Vector3 point = collision.contactCount > 0 ? collision.GetContact(0).point : transform.position;
                 GameplaySync.HitEnemy(enemy, damage, enemyStun, point);
             }

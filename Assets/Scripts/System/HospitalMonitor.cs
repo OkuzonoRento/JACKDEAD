@@ -5,12 +5,13 @@ using UnityEngine.InputSystem;
 using UnityEngine.UI;
 
 /// <summary>
-/// 病院の手術台の横のモニター。部品は病院の部屋のプレハブに置いてある
+/// 病院の検査台の横のモニター。部品は病院の部屋のプレハブに置いてある
 /// （作成: メニュー JackDead/Map/病院を取り込む）。
-/// ・体力の治療と、直したい部位を選び、「手術」を押し続けると支払って治る（所持金は全員共通）
+/// ・検査台（ScanStation）に立つと、体の検査の演出のあと、このモニターの操作になる（モニターを直接は触れない）
+/// ・体力の治療と、直したい部位を選び、「手術」を押し続けると支払う。手術の演出で組み上がった所で治る（所持金は全員共通）
 /// ・直さない部位は選ばなければよい。お金が足りないときの体力の治療は、払える分だけ
-/// ・「帰る」・右クリック・Esc・コントローラーの B で離れる。出発はトラックのレバー
-/// マルチプレイでは、触っている人の体と選択が他の人の画面にも出る（その間、他の人はそのモニターを使えない）
+/// ・「帰る」・右クリック・Esc・コントローラーの B で離れる（手術の演出の間は離れられない）。出発はトラックのレバー
+/// マルチプレイでは、使っている人の体と選択・演出が他の人の画面にも出る（その間、他の人は使えない）
 /// </summary>
 public class HospitalMonitor : WorldScreen
 {
@@ -69,6 +70,23 @@ public class HospitalMonitor : WorldScreen
     [SerializeField, Min(0.2f), Tooltip("「手術」を押し続ける時間（秒）")]
     private float surgeryHoldSeconds = 1f;
 
+    [Header("検査台と演出")]
+    [SerializeField] private ScanStation station;
+    [SerializeField, Min(0.5f), Tooltip("検査の演出の時間（秒）")]
+    private float scanSeconds = 2.6f;
+    [SerializeField, Min(0.5f), Tooltip("手術の演出の時間（秒）")]
+    private float surgerySeconds = 3.5f;
+    [SerializeField, Range(0.4f, 0.95f), Tooltip("手術の演出のこの位置で、体が治る")]
+    private float surgeryApplyAt = 0.78f;
+
+    private ScanStation.Stage stage = ScanStation.Stage.Select;
+    private ScanStation.Stage opening = ScanStation.Stage.Select;
+    private float stageTime;
+    private int surgeryMask;   // 手術で受ける内容（支払い済み）
+    private float surgeryHeal;
+    private bool applied;
+    private long hiddenSeat = -1; // 台の上にいるので隠している人
+
     private int selection;  // 選んでいる内容（部位ごとに1ビット＋体力の治療）
     private int cursor;     // キー・パッドで指している項目（-1 は無し。0 = 体力、1〜 = 部位の行、その次が手術、最後が帰る）
     private float hold;
@@ -119,20 +137,66 @@ public class HospitalMonitor : WorldScreen
             if (BodyCode.Get(code, (BodyPart)i) == PartState.Lost) lost.Add((BodyPart)i);
     }
 
-    protected override bool CanUse() => HospitalRules.Instance != null;
+    // 検査台があるときは、台に立って始める
+    protected override bool CanUse() => station == null && HospitalRules.Instance != null;
+
+    /// <summary>検査台に立った：検査の演出から始める。始められなければ false</summary>
+    public bool EnterFromStation()
+    {
+        if (HospitalRules.Instance == null || !isActiveAndEnabled || !CanOpen()) return false;
+        opening = ScanStation.Stage.Scan;
+        Open();
+        return true;
+    }
 
     protected override void OnOpened()
     {
+        stage = opening;
+        opening = ScanStation.Stage.Select;
+        stageTime = 0f;
         selection = 0;
         cursor = -1;
         hold = 0f;
         pointerHolding = false;
     }
 
+    protected override void GetView(out Vector3 position, out Quaternion rotation, out float fov)
+    {
+        if (stage != ScanStation.Stage.Select && station != null) station.GetView(out position, out rotation, out fov);
+        else base.GetView(out position, out rotation, out fov);
+    }
+
+    protected override bool CanCancel => stage != ScanStation.Stage.Surgery;
+
+    // 演出の途中で閉じたら、台に立っていたときの向きへ戻す
+    protected override bool KeepFacingOnClose => stage == ScanStation.Stage.Select;
+
+    protected override void OnClosed()
+    {
+        // 支払ったあとで閉じられても（出発など）、治療は受ける
+        if (stage == ScanStation.Stage.Surgery) ApplySurgery();
+        stage = ScanStation.Stage.Select;
+    }
+
     protected override void WriteSelection(ref RemotePlayerSync.PlayerStatus status)
     {
-        status.panelPart = selection;
-        status.panelHold = hold / surgeryHoldSeconds;
+        status.panelPart = stage == ScanStation.Stage.Surgery ? surgeryMask : selection;
+        // 選んでいる間は押し続けの割合。演出の間は、目印の値＋進み具合
+        status.panelHold = stage == ScanStation.Stage.Scan ? CinematicMark + Progress(scanSeconds)
+            : stage == ScanStation.Stage.Surgery ? CinematicMark + 2f + Progress(surgerySeconds)
+            : Mathf.Clamp01(hold / surgeryHoldSeconds);
+    }
+
+    private float Progress(float seconds) => Mathf.Clamp(stageTime / seconds, 0f, 0.999f);
+
+    private void Change(ScanStation.Stage next)
+    {
+        stage = next;
+        stageTime = 0f;
+        hold = 0f;
+        pointerHolding = false;
+        cursor = -1;
+        MoveView(0.5f);
     }
 
     // ───────── 操作 ─────────
@@ -142,6 +206,24 @@ public class HospitalMonitor : WorldScreen
 
     protected override void Operate(Keyboard keys, Gamepad pad, Mouse mouse)
     {
+        if (stage == ScanStation.Stage.Scan)
+        {
+            stageTime += Time.deltaTime;
+            if (stageTime >= scanSeconds) Change(ScanStation.Stage.Select);
+            return;
+        }
+        if (stage == ScanStation.Stage.Surgery)
+        {
+            stageTime += Time.deltaTime;
+            if (stageTime >= surgerySeconds * surgeryApplyAt) ApplySurgery();
+            if (stageTime >= surgerySeconds)
+            {
+                selection = 0;
+                Change(ScanStation.Stage.Select);
+            }
+            return;
+        }
+
         CollectLost(player.Body.Code);
         Bill bill = Calculate(player.Body.Code, player.Health, player.MaxHealth, player.PlayerMoney, selection);
 
@@ -237,7 +319,7 @@ public class HospitalMonitor : WorldScreen
         GameAudio.Play(GameSound.UiClick, 0.8f);
     }
 
-    /// <summary>支払って、選んだ治療を受ける</summary>
+    /// <summary>支払って、手術を始める（治るのは、演出で組み上がったとき）</summary>
     private void Operation()
     {
         Bill bill = Calculate(player.Body.Code, player.Health, player.MaxHealth, player.PlayerMoney, selection);
@@ -246,13 +328,21 @@ public class HospitalMonitor : WorldScreen
         if (!bill.canPay) return;
 
         player.AddMoney(-bill.total);
-        if ((selection & HealthBit) != 0) player.RestoreHealth(bill.healAmount);
+        surgeryMask = selection;
+        surgeryHeal = (selection & HealthBit) != 0 ? bill.healAmount : 0f;
+        applied = false;
+        Debug.Log($"[病院] ${bill.total} 支払いました。手術を始めます。");
+        Change(ScanStation.Stage.Surgery);
+    }
+
+    private void ApplySurgery()
+    {
+        if (applied || player == null) return;
+        applied = true;
+        if (surgeryHeal > 0f) player.RestoreHealth(surgeryHeal);
         for (int i = 0; i < BodyCode.PartCount; i++)
-            if ((selection & (1 << i)) != 0) player.Body.Repair((BodyPart)i);
-        Debug.Log($"[病院] ${bill.total} 支払いました。体力 {player.Health:0}/{player.MaxHealth:0}");
-        selection = 0;
-        cursor = -1;
-        GameAudio.Play(GameSound.Pickup);
+            if ((surgeryMask & (1 << i)) != 0) player.Body.Repair((BodyPart)i);
+        Debug.Log($"[病院] 手術が終わりました。体力 {player.Health:0}/{player.MaxHealth:0}");
     }
 
     // ───────── 表示 ─────────
@@ -263,24 +353,33 @@ public class HospitalMonitor : WorldScreen
         if (player == null) player = FindAnyObjectByType<PlayerController>();
         if (player == null) return;
 
-        // 何を映すか：自分が触っている／他の人が使っている／待ち受け（自分の体）
-        bool choosing = false;
+        // 何を映すか：自分が使っている／他の人が使っている／待ち受け（自分の体）
+        ScanStation.Stage session = ScanStation.Stage.Idle;
         int code = player.Body.Code, chosen = 0;
-        float health = player.Health, progress = 0f;
+        float health = player.Health, progress = 0f, stageProgress = 0f;
+        long onStation = -1;
         if (IsMine)
         {
-            choosing = true;
-            chosen = selection;
+            session = stage;
+            chosen = stage == ScanStation.Stage.Surgery ? surgeryMask : selection;
             progress = hold / surgeryHoldSeconds;
+            stageProgress = stage == ScanStation.Stage.Scan ? Progress(scanSeconds) : Progress(surgerySeconds);
         }
-        else if (TryGetRemoteUser(SyncId, out RemotePlayerSync.PlayerStatus user))
+        else if (TryGetRemoteUser(SyncId, out RemotePlayerSync.PlayerStatus user, out ulong userId))
         {
-            choosing = true;
             code = user.body;
             health = user.health;
             chosen = user.panelPart;
-            progress = user.panelHold;
+            onStation = (long)userId;
+            float value = user.panelHold - CinematicMark;
+            if (value < 0f) { session = ScanStation.Stage.Select; progress = user.panelHold; }
+            else if (value < 2f) { session = ScanStation.Stage.Scan; stageProgress = value; }
+            else { session = ScanStation.Stage.Surgery; stageProgress = value - 2f; }
         }
+        bool choosing = session == ScanStation.Stage.Select;
+        if (session == ScanStation.Stage.Surgery) progress = 1f;
+        if (station != null) station.Show(session, stageProgress, surgeryApplyAt, code, chosen);
+        HideOnStation(station != null ? onStation : -1);
 
         CollectLost(code);
         float time = Time.unscaledTime;
@@ -350,7 +449,13 @@ public class HospitalMonitor : WorldScreen
 
         SetActive(buttonGroup, choosing);
         SetActive(touchText != null ? touchText.gameObject : null, !choosing);
-        if (touchText != null) touchText.alpha = Mathf.Repeat(time, 1.2f) < 0.8f ? 1f : 0.15f;
+        if (touchText != null)
+        {
+            // 待ち受けと検査中は「SCAN」、手術の間は「手術中」
+            touchText.text = session == ScanStation.Stage.Surgery ? Localization.T("手術中", "SURGERY")
+                : station != null ? "SCAN" : "TOUCH";
+            touchText.alpha = Mathf.Repeat(time, 1.2f) < 0.8f ? 1f : 0.15f;
+        }
 
         if (surgeryText != null)
         {
@@ -364,7 +469,7 @@ public class HospitalMonitor : WorldScreen
             color.a = 1f;
             surgeryBack.color = color;
         }
-        if (surgeryFill != null) surgeryFill.fillAmount = choosing ? Mathf.Clamp01(progress) : 0f;
+        if (surgeryFill != null) surgeryFill.fillAmount = choosing || session == ScanStation.Stage.Surgery ? Mathf.Clamp01(progress) : 0f;
         bool leaving = IsMine && (cursor == LeaveItem || Contains(leaveButton, point));
         if (leaveFrame != null) leaveFrame.color = leaving ? Color.white : green;
         if (leaveText != null)
@@ -381,6 +486,21 @@ public class HospitalMonitor : WorldScreen
             heartbeat.uvRect = uv;
         }
         screen.alpha = 0.95f + Mathf.PerlinNoise(time * 14f, 0.7f + monitorIndex) * 0.05f;
+    }
+
+    // 台の上にいる他の人の姿は、見本の体と重なるので隠す
+    private void HideOnStation(long seat)
+    {
+        if (seat == hiddenSeat) return;
+        if (RemotePlayerSync.StationClientId == hiddenSeat) RemotePlayerSync.StationClientId = -1;
+        hiddenSeat = seat;
+        if (seat >= 0) RemotePlayerSync.StationClientId = seat;
+    }
+
+    protected override void OnDisable()
+    {
+        HideOnStation(-1);
+        base.OnDisable();
     }
 
     private void Paint(Image back, Image frame, bool chosen, bool pointed, Color edge)

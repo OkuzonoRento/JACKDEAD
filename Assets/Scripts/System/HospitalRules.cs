@@ -6,6 +6,7 @@ using UnityEngine;
 /// ・体力の治療：減っている分だけ有料。お金が足りなければ、払える分だけ回復する
 /// ・欠損部位の修復：部位ごとに有料。直しても、小さい後遺症は残る
 /// ・正気度：着いたときに、無料で少し回復する
+/// ・ショップ（VendingMachine）：装備の ItemDataAsset の amount が値段の基準
 /// </summary>
 public class HospitalRules : MonoBehaviour
 {
@@ -35,6 +36,9 @@ public class HospitalRules : MonoBehaviour
     }
 
     public float SanityRecovery => sanityRecovery;
+
+    /// <summary>ショップの値段（装備の amount が、レベル1の基準）</summary>
+    public int ShopPrice(ItemDataAsset item) => item != null ? Price(item.Amount) : 0;
 
     private int Price(int basePrice)
     {

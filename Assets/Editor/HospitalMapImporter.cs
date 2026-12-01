@@ -60,12 +60,15 @@ public static class HospitalMapImporter
         public LightInfo[] lights;
         public Point[] monitors;
         public SignInfo[] signs;
+        public StationInfo[] stations;
+        public Point[] machines; // 自販機の窓の面の位置（部屋の中央を向く）
     }
 
     // 位置は Blender のもの（m）。Z が上
     [System.Serializable] private class Point { public float x, y, z; }
     [System.Serializable] private class LightInfo { public float x, y, z, r, g, b, power; }
-    [System.Serializable] private class SignInfo { public string text; public float x, y, z, size, r, g, b; }
+    [System.Serializable] private class SignInfo { public string text; public float x, y, z, size, turn, r, g, b; }
+    [System.Serializable] private class StationInfo { public float x, y, radius; }
 
     private static Vector3 ToUnity(float x, float y, float z) => new Vector3(-x, z, -y);
 
@@ -97,6 +100,14 @@ public static class HospitalMapImporter
         // 作成済みなら、自動では何もしない（手で変えた内容を上書きしない）
         string lastData = $"{DataDir}/{list.rooms[list.rooms.Length - 1].name}.asset";
         if (!force && AssetDatabase.LoadAssetAtPath<MapChipData>(lastData) != null) return;
+
+        EquipmentImporter.Run(false); // 自販機に並べる装備を、先に用意する
+        foreach (string id in EquipmentImporter.Order)
+        {
+            if (AssetDatabase.LoadAssetAtPath<ItemDataAsset>(EquipmentImporter.DataPath(id)) != null) continue;
+            Debug.LogWarning(Tag + "装備がまだありません。メニュー JackDead/Item/装備を取り込む を先に実行してください。");
+            return;
+        }
 
         AssetDatabase.Refresh();
         TMP_FontAsset font = AssetDatabase.LoadAssetAtPath<TMP_FontAsset>(FontPath);
@@ -249,7 +260,15 @@ public static class HospitalMapImporter
 
             AddLights(room, instance.transform);
             foreach (SignInfo sign in room.signs) AddSign(sign, instance.transform, font);
-            for (int i = 0; i < room.monitors.Length; i++) AddMonitor(room.monitors[i], i, instance.transform, font);
+            List<HospitalMonitor> monitors = new List<HospitalMonitor>();
+            for (int i = 0; i < room.monitors.Length; i++) monitors.Add(AddMonitor(room.monitors[i], i, instance.transform, font));
+            for (int i = 0; room.stations != null && i < room.stations.Length && i < monitors.Count; i++)
+                AddStation(room.stations[i], monitors[i], instance.transform);
+            for (int i = 0; room.machines != null && i < room.machines.Length && i < EquipmentImporter.Order.Length; i++)
+            {
+                ItemDataAsset item = AssetDatabase.LoadAssetAtPath<ItemDataAsset>(EquipmentImporter.DataPath(EquipmentImporter.Order[i]));
+                AddMachine(room.machines[i], item, instance.transform, font);
+            }
 
             return PrefabUtility.SaveAsPrefabAsset(instance, $"{PrefabDir}/{room.name}.prefab");
         }
@@ -280,24 +299,121 @@ public static class HospitalMapImporter
 
     private static void AddSign(SignInfo sign, Transform root, TMP_FontAsset font)
     {
-        GameObject obj = new GameObject("Sign", typeof(RectTransform));
+        // 向きの指定がなければ、部屋の入口（+Z）から読める向きに置く（turn は、読む人が向いている方向の回転）
+        Quaternion rotation = Quaternion.Euler(0f, Mathf.Approximately(sign.turn, 0f) ? 180f : sign.turn, 0f);
+        Vector3 position = ToUnity(sign.x, sign.y, sign.z) - rotation * Vector3.forward * 0.03f;
+        TextMeshPro text = WorldText(root, "Sign", position, rotation, font, sign.size * 10f, new Color(sign.r, sign.g, sign.b), sign.text);
+        text.rectTransform.sizeDelta = new Vector2(10f, 2.5f);
+    }
+
+    /// <summary>部屋に置く文字（大きさは m の単位）</summary>
+    private static TextMeshPro WorldText(Transform root, string name, Vector3 position, Quaternion rotation, TMP_FontAsset font,
+        float size, Color color, string sample)
+    {
+        GameObject obj = new GameObject(name, typeof(RectTransform));
         obj.transform.SetParent(root, false);
         TextMeshPro text = obj.AddComponent<TextMeshPro>();
         text.font = font;
-        text.text = sign.text;
-        text.fontSize = sign.size * 10f;
+        text.text = sample;
+        text.fontSize = size;
         text.alignment = TextAlignmentOptions.Center;
         text.textWrappingMode = TextWrappingModes.NoWrap;
-        text.color = new Color(sign.r, sign.g, sign.b);
-        text.rectTransform.sizeDelta = new Vector2(10f, 2.5f);
-        // 部屋の入口（+Z）から読める向きに置く
-        obj.transform.SetPositionAndRotation(ToUnity(sign.x, sign.y, sign.z) + Vector3.forward * 0.03f, Quaternion.Euler(0f, 180f, 0f));
+        text.color = color;
+        obj.transform.SetPositionAndRotation(position, rotation);
         obj.transform.localScale = Vector3.one / root.lossyScale.x;
+        return text;
+    }
+
+    // ───────── 自販機 ─────────
+
+    private const float ShowWidth = 0.62f, ShowHeight = 0.72f; // 窓の中に飾る物の、最大の大きさ（m）
+
+    private static void AddMachine(Point at, ItemDataAsset item, Transform root, TMP_FontAsset font)
+    {
+        // 窓の面は at。機械は部屋の中央（+X か -X）を向く
+        Vector3 face = ToUnity(at.x, at.y, at.z);
+        Vector3 front = new Vector3(face.x > 0f ? -1f : 1f, 0f, 0f);
+        Vector3 Spot(float forward, float height, float side) =>
+            new Vector3(face.x, height, face.z) + front * forward + Vector3.Cross(Vector3.up, front) * side;
+
+        GameObject machine = new GameObject("Vending_" + item.name.Replace("Equip_", ""));
+        machine.transform.SetParent(root, false);
+        machine.transform.SetPositionAndRotation(Spot(0.07f, 1.65f, 0f), Quaternion.LookRotation(front));
+        machine.transform.localScale = Vector3.one / root.lossyScale.x;
+        BoxCollider area = machine.AddComponent<BoxCollider>();
+        area.isTrigger = true; // 狙うためだけの面。落ちる品物には当たらない
+        area.size = new Vector3(1.56f, 2.6f, 0.1f);
+
+        // 飾る品物（見た目だけ）。台の上に、全体が窓に入る大きさで置く
+        GameObject show = Object.Instantiate(item.ItemPrefab);
+        show.name = "Show_" + item.name;
+        foreach (MonoBehaviour behaviour in show.GetComponentsInChildren<MonoBehaviour>(true)) Object.DestroyImmediate(behaviour);
+        foreach (Collider collider in show.GetComponentsInChildren<Collider>(true)) Object.DestroyImmediate(collider);
+        foreach (Rigidbody rigidbody in show.GetComponentsInChildren<Rigidbody>(true)) Object.DestroyImmediate(rigidbody);
+        Quaternion turn = Quaternion.LookRotation(front) * ShowPose(item.Kind);
+        show.transform.SetPositionAndRotation(Vector3.zero, turn);
+        Bounds bounds = RendererBounds(show);
+        float scale = Mathf.Min(ShowWidth / Mathf.Max(0.01f, bounds.size.z), ShowHeight / Mathf.Max(0.01f, bounds.size.y), 3f);
+        show.transform.localScale *= scale;
+        bounds = RendererBounds(show);
+        // 台の上面は高さ 1.28、台の中ほどは窓の面から 0.2 手前
+        show.transform.position += Spot(0.2f, 1.28f, 0f) - new Vector3(bounds.center.x, bounds.min.y, bounds.center.z);
+        show.transform.SetParent(machine.transform, true);
+        foreach (Transform t in show.GetComponentsInChildren<Transform>(true)) t.gameObject.layer = 0;
+
+        Quaternion facing = Quaternion.LookRotation(-front);
+        TextMeshPro name = WorldText(root, "Name_" + item.name, Spot(0.045f, 2.83f, 0f), facing, font, 1.7f, new Color(0.92f, 0.95f, 0.9f), item.ItemName);
+        TextMeshPro price = WorldText(root, "Price_" + item.name, Spot(0.045f, 2.64f, 0f), facing, font, 1.9f, Amber, "$" + item.Amount);
+        foreach (TextMeshPro text in new[] { name, price })
+        {
+            text.rectTransform.sizeDelta = new Vector2(1.34f, 0.2f);
+            text.enableAutoSizing = true;
+            text.fontSizeMin = 0.8f;
+            text.fontSizeMax = text.fontSize;
+            text.transform.SetParent(machine.transform, true);
+        }
+
+        // 品物は、下の取り出し口の前に出る
+        GameObject outlet = new GameObject("Outlet");
+        outlet.transform.SetParent(machine.transform, false);
+        outlet.transform.SetPositionAndRotation(Spot(0.38f, 0.55f, 0.38f * front.x), Quaternion.LookRotation(front));
+
+        LobbyUIBuilder.SetLayerRecursive(machine, 0);
+        machine.layer = 8; // 調べられる物のレイヤー
+
+        VendingMachine component = machine.AddComponent<VendingMachine>();
+        SerializedObject serialized = new SerializedObject(component);
+        BodyBetBuilder.Set(serialized, "item", item);
+        BodyBetBuilder.Set(serialized, "priceText", price);
+        BodyBetBuilder.Set(serialized, "outlet", outlet.transform);
+        serialized.ApplyModifiedPropertiesWithoutUndo();
+    }
+
+    // 窓の中で見やすい向き（前は +Z）
+    private static Quaternion ShowPose(ItemKind kind)
+    {
+        switch (kind)
+        {
+            case ItemKind.Medkit: return Quaternion.Euler(68f, 0f, 0f);   // 上の面の赤い十字を、手前へ起こす
+            case ItemKind.Sedative: return Quaternion.Euler(0f, 90f, 0f); // 注射器は横向き
+            case ItemKind.StunGun: return Quaternion.Euler(0f, 90f, 0f);
+            case ItemKind.Shotgun: return Quaternion.AngleAxis(32f, Vector3.forward) * Quaternion.Euler(0f, 90f, 0f); // 横向きで、斜めに掛ける
+            case ItemKind.Ammo: return Quaternion.Euler(0f, 18f, 0f);
+            default: return Quaternion.Euler(0f, 12f, 0f);
+        }
+    }
+
+    private static Bounds RendererBounds(GameObject obj)
+    {
+        Renderer[] renderers = obj.GetComponentsInChildren<Renderer>(true);
+        Bounds bounds = renderers.Length > 0 ? renderers[0].bounds : new Bounds(obj.transform.position, Vector3.one * 0.2f);
+        foreach (Renderer renderer in renderers) bounds.Encapsulate(renderer.bounds);
+        return bounds;
     }
 
     // ───────── 手術モニター ─────────
 
-    private static void AddMonitor(Point at, int index, Transform root, TMP_FontAsset font)
+    private static HospitalMonitor AddMonitor(Point at, int index, Transform root, TMP_FontAsset font)
     {
         GameObject monitor = new GameObject($"Monitor_{index + 1}", typeof(RectTransform));
         monitor.transform.SetParent(root, false);
@@ -463,7 +579,7 @@ public static class HospitalMapImporter
         (Image leaveFrame, Image leaveBack) = Framed(buttons, "Leave", 1105f, 814f, 280f, 90f, 5f);
         leaveBack.color = ScreenColor;
         TextMeshProUGUI leaveText = Label(leaveFrame.transform, "Label", 140f, 45f, 260f, 80f, 46f, Green, "帰る");
-        TextMeshProUGUI touch = Label(screen, "Touch", 930f, 814f, 500f, 90f, 72f, Color.white, "TOUCH");
+        TextMeshProUGUI touch = Label(screen, "Touch", 930f, 814f, 500f, 90f, 72f, Color.white, "SCAN");
         touch.characterSpacing = 12f;
 
         // ───── 走査線と枠 ─────
@@ -532,6 +648,260 @@ public static class HospitalMapImporter
             element.FindPropertyRelative("priceText").objectReferenceValue = rows[i].price;
         }
         serialized.ApplyModifiedPropertiesWithoutUndo();
+        return component;
+    }
+
+    // ───────── 検査台 ─────────
+
+    private const float PadTop = 0.24f;     // 台の上の面の高さ（m。部屋のモデルと同じ）
+    private const float PersonBase = 0.26f; // 見本の体の足元
+
+    private static void AddStation(StationInfo at, HospitalMonitor monitor, Transform root)
+    {
+        Shader lit = Shader.Find("Universal Render Pipeline/Lit");
+        Shader unlit = Shader.Find("Universal Render Pipeline/Unlit");
+        Shader hologram = Shader.Find("JackDead/Hologram");
+        if (lit == null || unlit == null || hologram == null)
+        {
+            Debug.LogError(Tag + "検査台に使うシェーダーが見つかりません。");
+            return;
+        }
+
+        Material Plain(string name, Shader shader, Color color)
+        {
+            Material material = Make($"{MaterialDir}/{name}.mat", shader);
+            material.SetColor("_BaseColor", color);
+            if (material.HasProperty("_Smoothness")) material.SetFloat("_Smoothness", 0.05f);
+            return material;
+        }
+        Material torso = Plain("PatientTorso", lit, new Color(0.46f, 0.2f, 0.12f));
+        Material legs = Plain("PatientLeg", lit, new Color(0.18f, 0.26f, 0.45f));
+        Material skin = Plain("PatientSkin", lit, new Color(0.8f, 0.67f, 0.54f));
+        Material sleeve = Plain("PatientSleeve", lit, new Color(0.3f, 0.12f, 0.08f)); // 胴と見分けられるよう、腕は濃くする
+        Material socket = Plain("PatientSocket", lit, new Color(0.04f, 0.02f, 0.02f));
+        Material eye = Plain("PatientEye", unlit, new Color(1.6f, 1.1f, 0.25f));
+        Material ringMaterial = Plain("ScanRing", unlit, new Color(0.3f, 1.8f, 0.85f));
+        Material spark = Plain("ScanSpark", unlit, new Color(0.9f, 2.4f, 1.4f));
+        Material ghost = Plain("ScanGhost", hologram, new Color(0.3f, 1.5f, 0.75f, 0.85f));
+        ghost.SetFloat("_EdgeWidth", 0.14f);
+        ghost.SetFloat("_EdgeBoost", 4f);
+        ghost.SetFloat("_LineDepth", 0.22f);
+        Material beamMaterial = Plain("ScanBeam", hologram, new Color(0.15f, 1f, 0.45f, 0.1f));
+        beamMaterial.SetFloat("_Rim", 0.5f);
+        beamMaterial.SetFloat("_LineCount", 6f);
+
+        GameObject station = new GameObject("ScanStation");
+        station.transform.SetParent(root, false);
+        station.transform.SetPositionAndRotation(ToUnity(at.x, at.y, 0f), Quaternion.identity);
+        station.transform.localScale = Vector3.one / root.lossyScale.x;
+
+        Transform Group(Transform parent, string name, Vector3 position)
+        {
+            Transform t = new GameObject(name).transform;
+            t.SetParent(parent, false);
+            t.localPosition = position;
+            return t;
+        }
+        Renderer Box(Transform parent, string name, Vector3 center, Vector3 size, Material material)
+        {
+            GameObject cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            cube.name = name;
+            Object.DestroyImmediate(cube.GetComponent<Collider>());
+            cube.transform.SetParent(parent, false);
+            cube.transform.localPosition = center;
+            cube.transform.localScale = size;
+            Renderer renderer = cube.GetComponent<Renderer>();
+            renderer.sharedMaterial = material;
+            return renderer;
+        }
+        Renderer Shape(Transform parent, string name, Mesh mesh, Vector3 position, Material material)
+        {
+            Transform t = Group(parent, name, position);
+            t.gameObject.AddComponent<MeshFilter>().sharedMesh = mesh;
+            MeshRenderer renderer = t.gameObject.AddComponent<MeshRenderer>();
+            renderer.sharedMaterial = material;
+            renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            renderer.receiveShadows = false;
+            return renderer;
+        }
+
+        // ───── 体の見本（前は +Z。右の部位は +X） ─────
+        Transform patient = Group(station.transform, "Patient", Vector3.zero);
+        Transform ghosts = Group(station.transform, "Ghosts", Vector3.zero);
+        Vector3 At(float x, float y, float z = 0f) => new Vector3(x, PersonBase + y, z);
+        Box(patient, "Torso", At(0f, 1.3f), new Vector3(0.78f, 0.8f, 0.42f), torso);
+        Box(patient, "Head", At(0f, 1.98f), new Vector3(0.5f, 0.52f, 0.46f), skin);
+        Box(patient, "SocketR", At(0.12f, 2.02f, 0.231f), new Vector3(0.11f, 0.09f, 0.006f), socket);
+        Box(patient, "SocketL", At(-0.12f, 2.02f, 0.231f), new Vector3(0.11f, 0.09f, 0.006f), socket);
+
+        List<(BodyPart part, GameObject solid, GameObject ghost)> parts = new List<(BodyPart, GameObject, GameObject)>();
+        void Limb(BodyPart part, Vector3 center, Vector3 size, Material material)
+        {
+            Renderer solid = Box(patient, part.ToString(), center, size, material);
+            Renderer light = Box(ghosts, part + "Ghost", center, size * 1.03f, ghost);
+            light.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            light.gameObject.SetActive(false);
+            parts.Add((part, solid.gameObject, light.gameObject));
+        }
+        foreach (float side in new[] { 1f, -1f })
+        {
+            bool right = side > 0f;
+            Limb(right ? BodyPart.RightArm : BodyPart.LeftArm, At(0.57f * side, 1.32f), new Vector3(0.2f, 0.76f, 0.26f), sleeve);
+            Limb(right ? BodyPart.RightLeg : BodyPart.LeftLeg, At(0.2f * side, 0.45f), new Vector3(0.28f, 0.9f, 0.3f), legs);
+            Limb(right ? BodyPart.RightEye : BodyPart.LeftEye, At(0.12f * side, 2.02f, 0.242f), new Vector3(0.09f, 0.07f, 0.02f), eye);
+            Limb(right ? BodyPart.RightEar : BodyPart.LeftEar, At(0.29f * side, 1.99f), new Vector3(0.08f, 0.18f, 0.13f), skin);
+        }
+
+        // ───── 光の輪・光の柱・光の粒 ─────
+        Mesh padMesh = SaveMesh(Ring("ScanPadRing", 1.02f, 1.14f, 0.012f));
+        Mesh ceilingMesh = SaveMesh(Ring("ScanCeilingRing", 0.95f, 1.12f, 0.03f));
+        Mesh sweepMesh = SaveMesh(Ring("ScanSweepRing", 0.9f, 0.99f, 0.05f));
+        Mesh thinMesh = SaveMesh(Ring("ScanThinRing", 0.9f, 0.95f, 0.018f));
+        Mesh beamMesh = SaveMesh(Tube("ScanBeamTube", 0.93f));
+
+        Renderer padRing = Shape(station.transform, "PadRing", padMesh, new Vector3(0f, PadTop + 0.014f, 0f), ringMaterial);
+        Renderer ceilingRing = Shape(station.transform, "CeilingRing", ceilingMesh, new Vector3(0f, 4.33f, 0f), ringMaterial);
+        Transform sweep = Group(station.transform, "SweepRing", Vector3.zero);
+        Shape(sweep, "Main", sweepMesh, Vector3.zero, ringMaterial);
+        Shape(sweep, "Under", thinMesh, new Vector3(0f, -0.2f, 0f), ringMaterial);
+        Shape(sweep, "Over", thinMesh, new Vector3(0f, 0.2f, 0f), ringMaterial);
+        Transform beam = Group(station.transform, "Beam", Vector3.zero);
+        Shape(beam, "Tube", beamMesh, Vector3.zero, beamMaterial);
+
+        Light Point(string name, Vector3 position, Color color, float intensity, float range)
+        {
+            Light light = Group(station.transform, name, position).gameObject.AddComponent<Light>();
+            light.type = LightType.Point;
+            light.shadows = LightShadows.None;
+            light.color = color;
+            light.intensity = intensity;
+            light.range = range;
+            light.gameObject.SetActive(false);
+            return light;
+        }
+        Light sweepLight = Point("SweepLight", new Vector3(0f, 1f, 0.9f), new Color(0.15f, 1f, 0.45f), 2.6f, 4f);
+        Light flashLight = Point("FlashLight", new Vector3(0f, 1.5f, 1.2f), new Color(0.75f, 1f, 0.85f), 9f, 7f);
+
+        Transform sparkGroup = Group(station.transform, "Sparks", Vector3.zero);
+        List<Transform> sparks = new List<Transform>();
+        for (int i = 0; i < 40; i++)
+        {
+            float size = 0.045f + (i % 4) * 0.022f;
+            Renderer piece = Box(sparkGroup, "Spark" + (i + 1), Vector3.zero, new Vector3(size, size * 0.5f, size * 0.5f), spark);
+            piece.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            piece.gameObject.SetActive(false);
+            sparks.Add(piece.transform);
+        }
+
+        // 演出を見る視点：入口側の右手前から
+        Vector3 eyePosition = new Vector3(1.9f, 2.35f, 4.2f), aim = new Vector3(-0.15f, 1.45f, 0f);
+        Transform view = Group(station.transform, "ViewPoint", eyePosition);
+        view.localRotation = Quaternion.LookRotation(aim - eyePosition, Vector3.up);
+        patient.gameObject.SetActive(false);
+
+        ScanStation component = station.AddComponent<ScanStation>();
+        SerializedObject serialized = new SerializedObject(component);
+        BodyBetBuilder.Set(serialized, "monitor", monitor);
+        BodyBetBuilder.Set(serialized, "viewPoint", view);
+        BodyBetBuilder.Set(serialized, "patient", patient.gameObject);
+        BodyBetBuilder.Set(serialized, "sweepRing", sweep);
+        BodyBetBuilder.Set(serialized, "beam", beam);
+        BodyBetBuilder.Set(serialized, "sweepLight", sweepLight);
+        BodyBetBuilder.Set(serialized, "flashLight", flashLight);
+        serialized.FindProperty("bodyBottom").floatValue = PersonBase;
+        serialized.FindProperty("bodyTop").floatValue = PersonBase + 2.24f;
+        SerializedProperty list = serialized.FindProperty("parts");
+        list.arraySize = parts.Count;
+        for (int i = 0; i < parts.Count; i++)
+        {
+            SerializedProperty element = list.GetArrayElementAtIndex(i);
+            element.FindPropertyRelative("part").enumValueIndex = (int)parts[i].part;
+            element.FindPropertyRelative("solid").objectReferenceValue = parts[i].solid;
+            element.FindPropertyRelative("ghost").objectReferenceValue = parts[i].ghost;
+        }
+        SerializedProperty rings = serialized.FindProperty("padRings");
+        rings.arraySize = 2;
+        rings.GetArrayElementAtIndex(0).objectReferenceValue = padRing;
+        rings.GetArrayElementAtIndex(1).objectReferenceValue = ceilingRing;
+        SerializedProperty sparkList = serialized.FindProperty("sparks");
+        sparkList.arraySize = sparks.Count;
+        for (int i = 0; i < sparks.Count; i++) sparkList.GetArrayElementAtIndex(i).objectReferenceValue = sparks[i];
+        serialized.ApplyModifiedPropertiesWithoutUndo();
+
+        SerializedObject monitorObject = new SerializedObject(monitor);
+        BodyBetBuilder.Set(monitorObject, "station", component);
+        monitorObject.ApplyModifiedPropertiesWithoutUndo();
+    }
+
+    /// <summary>平たい輪（上・下・外側の面）</summary>
+    private static Mesh Ring(string name, float inner, float outer, float thickness)
+    {
+        const int Segments = 40;
+        List<Vector3> vertices = new List<Vector3>();
+        List<int> triangles = new List<int>();
+        void Quad(Vector3 a, Vector3 b, Vector3 c, Vector3 d)
+        {
+            int n = vertices.Count;
+            vertices.Add(a); vertices.Add(b); vertices.Add(c); vertices.Add(d);
+            triangles.AddRange(new[] { n, n + 1, n + 2, n, n + 2, n + 3 });
+        }
+        for (int i = 0; i < Segments; i++)
+        {
+            float a = Mathf.PI * 2f * i / Segments, b = Mathf.PI * 2f * (i + 1) / Segments;
+            Vector3 u = new Vector3(Mathf.Cos(a), 0f, Mathf.Sin(a)), v = new Vector3(Mathf.Cos(b), 0f, Mathf.Sin(b));
+            Vector3 up = Vector3.up * (thickness * 0.5f);
+            Quad(u * inner + up, v * inner + up, v * outer + up, u * outer + up);     // 上
+            Quad(u * inner - up, u * outer - up, v * outer - up, v * inner - up);     // 下
+            Quad(u * outer - up, u * outer + up, v * outer + up, v * outer - up);     // 外
+            Quad(u * inner - up, v * inner - up, v * inner + up, u * inner + up);     // 内
+        }
+        Mesh mesh = new Mesh { name = name };
+        mesh.SetVertices(vertices);
+        mesh.SetTriangles(triangles, 0);
+        mesh.RecalculateNormals();
+        mesh.RecalculateBounds();
+        return mesh;
+    }
+
+    /// <summary>ふたの無い筒（高さ 1。下の面が y=0）</summary>
+    private static Mesh Tube(string name, float radius)
+    {
+        const int Segments = 32;
+        Vector3[] vertices = new Vector3[(Segments + 1) * 2];
+        Vector3[] normals = new Vector3[vertices.Length];
+        int[] triangles = new int[Segments * 6];
+        for (int i = 0; i <= Segments; i++)
+        {
+            float a = Mathf.PI * 2f * i / Segments;
+            Vector3 n = new Vector3(Mathf.Cos(a), 0f, Mathf.Sin(a));
+            vertices[i * 2] = n * radius;
+            vertices[i * 2 + 1] = n * radius + Vector3.up;
+            normals[i * 2] = normals[i * 2 + 1] = n;
+            if (i == Segments) continue;
+            int k = i * 2;
+            int[] quad = { k, k + 1, k + 3, k, k + 3, k + 2 };
+            quad.CopyTo(triangles, i * 6);
+        }
+        Mesh mesh = new Mesh { name = name, vertices = vertices, normals = normals, triangles = triangles };
+        mesh.RecalculateBounds();
+        return mesh;
+    }
+
+    /// <summary>メッシュをアセットとして保存する。すでにあれば、参照が切れないように中身だけ入れ替える</summary>
+    private static Mesh SaveMesh(Mesh mesh)
+    {
+        EnsureFolder(Root + "/Generated");
+        string path = $"{Root}/Generated/{mesh.name}.asset";
+        Mesh existing = AssetDatabase.LoadAssetAtPath<Mesh>(path);
+        if (existing == null)
+        {
+            AssetDatabase.CreateAsset(mesh, path);
+            return mesh;
+        }
+        EditorUtility.CopySerialized(mesh, existing);
+        EditorUtility.SetDirty(existing);
+        Object.DestroyImmediate(mesh);
+        return existing;
     }
 
     // ───────── シーン ─────────

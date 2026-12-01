@@ -14,6 +14,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::MapChipData
   chipName: "\u5439\u304D\u629C\u3051\u306E\u56DE\u5ECA"
   chipPrefab: {fileID: 6931141479853186285, guid: 7bfefd2faba194e4b98b950192af814d, type: 3}
+  plan: {fileID: 2800000, guid: 59516ff6d77c49c45930af1a410ab8b0, type: 3}
   hasTopDoor: 1
   hasBottomDoor: 1
   hasLeftDoor: 1

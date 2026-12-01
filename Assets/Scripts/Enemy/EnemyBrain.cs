@@ -253,8 +253,9 @@ public class EnemyBrain : MonoBehaviour
     /// <summary>投げた物が当たった：ダメージを受けて、スタンする。判定するのはホストだけ</summary>
     /// <param name="hitPoint">当たった場所</param>
     /// <param name="shownBy">自分の画面で手応えをもう出した参加者の席番号（いなければ ulong.MaxValue）</param>
+    /// <param name="push">押される速さ（銃で撃たれたとき）</param>
     /// <returns>この当たりで倒れたら true</returns>
-    public bool TakeThrownHit(float damage, float stunSeconds, Vector3 hitPoint, ulong shownBy = ulong.MaxValue)
+    public bool TakeThrownHit(float damage, float stunSeconds, Vector3 hitPoint, ulong shownBy = ulong.MaxValue, Vector3 push = default)
     {
         if (isPuppet || health <= 0f) return false;
         health -= damage;
@@ -266,7 +267,17 @@ public class EnemyBrain : MonoBehaviour
             return true;
         }
         Stun(stunSeconds);
+        pushVelocity = Vector3.ProjectOnPlane(push, Vector3.up);
         return false;
+    }
+
+    private Vector3 pushVelocity; // 撃たれて後ろへ押されている速さ（すぐ弱まる）
+
+    private void ApplyPush()
+    {
+        if (pushVelocity.sqrMagnitude < 0.04f || agent == null || !agent.isOnNavMesh) return;
+        agent.Move(pushVelocity * Time.deltaTime); // 歩ける範囲の外へは出ない
+        pushVelocity *= Mathf.Exp(-7f * Time.deltaTime);
     }
 
     /// <summary>当たった手応え（赤い光・のけぞり・破片・音）を、この画面に出す</summary>
@@ -468,6 +479,7 @@ public class EnemyBrain : MonoBehaviour
         }
         else
         {
+            ApplyPush();
             UpdateAI();
             SendPose();
         }

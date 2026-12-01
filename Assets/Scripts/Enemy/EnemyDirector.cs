@@ -135,7 +135,7 @@ public class EnemyDirector : MonoBehaviour
 
     private void OnNoise(Vector3 position, float loudness)
     {
-        if (loudness < noiseMinLoudness || Time.time - lastNoise < 1f) return;
+        if (EnemyNoise.IsLure || loudness < noiseMinLoudness || Time.time - lastNoise < 1f) return;
         lastNoise = Time.time;
         foreach (Slot slot in slots)
         {

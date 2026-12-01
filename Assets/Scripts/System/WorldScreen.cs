@@ -18,6 +18,8 @@ public abstract class WorldScreen : MonoBehaviour, IInteractable, IClickInteract
 
     /// <summary>通信で送る「回している」の印（押し続けの割合の代わり）</summary>
     public const float RollingMark = 2f;
+    /// <summary>通信で送る値がこれ以上なら、画面を使っている間の演出中（病院の検査・手術）</summary>
+    public const float CinematicMark = 3f;
 
     /// <summary>自分が触っている画面</summary>
     private static WorldScreen operating;
@@ -48,8 +50,9 @@ public abstract class WorldScreen : MonoBehaviour, IInteractable, IClickInteract
     /// <summary>通信で画面を見分ける番号（0 は同期しない）</summary>
     public abstract int SyncId { get; }
 
-    /// <summary>その人が、画面で選んでいる（回している間は含まない）</summary>
-    public static bool IsChoosing(RemotePlayerSync.PlayerStatus status) => status.panelSlot != 0 && status.panelHold < RollingMark;
+    /// <summary>その人が、画面で選んでいるか、検査・手術の演出を見ている（回している間は含まない）</summary>
+    public static bool IsChoosing(RemotePlayerSync.PlayerStatus status) =>
+        status.panelSlot != 0 && (status.panelHold < RollingMark || status.panelHold >= CinematicMark);
 
     /// <summary>他の人に送る、自分の画面の状態（触っていなければ番号は 0）</summary>
     public static void WriteStatus(ref RemotePlayerSync.PlayerStatus status)
@@ -66,16 +69,22 @@ public abstract class WorldScreen : MonoBehaviour, IInteractable, IClickInteract
     }
 
     /// <summary>他の人が、この番号の画面を使っているか（そのときは、その人の状態を返す）</summary>
-    public static bool TryGetRemoteUser(int syncId, out RemotePlayerSync.PlayerStatus status)
+    public static bool TryGetRemoteUser(int syncId, out RemotePlayerSync.PlayerStatus status) => TryGetRemoteUser(syncId, out status, out _);
+
+    /// <summary>使っている人の席番号も返す</summary>
+    public static bool TryGetRemoteUser(int syncId, out RemotePlayerSync.PlayerStatus status, out ulong clientId)
     {
         status = default;
+        clientId = 0;
         RemotePlayerSync sync = RemotePlayerSync.Instance;
         if (syncId == 0 || sync == null) return false;
 
         sync.GetAliveRemoteIds(remoteIds);
         foreach (ulong id in remoteIds)
         {
-            if (sync.TryGetStatus(id, out status) && status.panelSlot == syncId) return true;
+            if (!sync.TryGetStatus(id, out status) || status.panelSlot != syncId) continue;
+            clientId = id;
+            return true;
         }
         return false;
     }
@@ -104,7 +113,15 @@ public abstract class WorldScreen : MonoBehaviour, IInteractable, IClickInteract
 
     public float GetHoldTime() => 0.2f;
 
-    public bool CanInteract()
+    public bool CanInteract() => CanUse() && CanOpen();
+
+    public void OnInteract()
+    {
+        if (CanInteract()) Open();
+    }
+
+    /// <summary>いま開ける状況か（誰も使っていない・自分が動ける）</summary>
+    protected bool CanOpen()
     {
         if (operating != null || TryGetRemoteUser(SyncId, out _)) return false;
         if (DepartureLever.Counting != null) return false; // 出発の直前は使えない
@@ -113,13 +130,7 @@ public abstract class WorldScreen : MonoBehaviour, IInteractable, IClickInteract
             if (tutorial == null) tutorial = FindAnyObjectByType<TutorialController>();
             if (tutorial != null) return false;
         }
-        if (!FindPlayer() || player.IsDown || player.IsInvulnerable() || movement.IsPanelView || movement.IsControlLocked) return false;
-        return CanUse();
-    }
-
-    public void OnInteract()
-    {
-        if (CanInteract()) Open();
+        return FindPlayer() && !player.IsDown && !player.IsInvulnerable() && !movement.IsStunned && !movement.IsPanelView && !movement.IsControlLocked;
     }
 
     private bool FindPlayer()
@@ -131,32 +142,58 @@ public abstract class WorldScreen : MonoBehaviour, IInteractable, IClickInteract
 
     // ───────── 開く・閉じる ─────────
 
-    private void Open()
+    protected void Open()
     {
         operating = this;
         openedFrame = Time.frameCount;
         PlayerController.Damaged += Close;
         OnOpened();
-
-        RectTransform rect = (RectTransform)transform;
-        float height = rect.rect.height * rect.lossyScale.y;
-        float distance = height * 0.5f / viewFill / Mathf.Tan(viewFov * 0.5f * Mathf.Deg2Rad);
-        Vector3 center = rect.TransformPoint(rect.rect.center);
-        movement.BeginPanelView(center - rect.forward * distance, Quaternion.LookRotation(rect.forward, Vector3.up), viewFov, 0.35f);
+        MoveView(0.35f);
 
         Cursor.lockState = CursorLockMode.None;
         Cursor.visible = true;
         GameAudio.Play(GameSound.UiClick);
     }
 
+    /// <summary>カメラの寄り先。ふつうは画面の正面</summary>
+    protected virtual void GetView(out Vector3 position, out Quaternion rotation, out float fov)
+    {
+        RectTransform rect = (RectTransform)transform;
+        float height = rect.rect.height * rect.lossyScale.y;
+        float distance = height * 0.5f / viewFill / Mathf.Tan(viewFov * 0.5f * Mathf.Deg2Rad);
+        Vector3 center = rect.TransformPoint(rect.rect.center);
+        position = center - rect.forward * distance;
+        rotation = Quaternion.LookRotation(rect.forward, Vector3.up);
+        fov = viewFov;
+    }
+
+    /// <summary>開いている間に、寄り先を変える</summary>
+    protected void MoveView(float seconds)
+    {
+        if (operating != this || movement == null) return;
+        GetView(out Vector3 position, out Quaternion rotation, out float fov);
+        movement.BeginPanelView(position, rotation, fov, seconds);
+    }
+
+    /// <summary>右クリック・Esc などで閉じられる</summary>
+    protected virtual bool CanCancel => true;
+
+    /// <summary>閉じたとき、寄っていた向きのままにする（false なら、開く前の向きに戻す）</summary>
+    protected virtual bool KeepFacingOnClose => true;
+
+    /// <summary>閉じた（攻撃を受けた・出発した場合も）</summary>
+    protected virtual void OnClosed() { }
+
     protected void Close()
     {
         if (operating != this) return;
+        bool keepFacing = KeepFacingOnClose;
         operating = null;
         closedFrame = Time.frameCount;
         PlayerController.Damaged -= Close;
+        OnClosed();
 
-        if (movement != null) movement.EndPanelView();
+        if (movement != null) movement.EndPanelView(keepFacing);
         if (!PauseMenu.IsOpen)
         {
             Cursor.lockState = CursorLockMode.Locked;
@@ -190,9 +227,9 @@ public abstract class WorldScreen : MonoBehaviour, IInteractable, IClickInteract
         Gamepad pad = Gamepad.current;
         Mouse mouse = Mouse.current;
 
-        if ((keys != null && keys.escapeKey.wasPressedThisFrame) ||
+        if (CanCancel && ((keys != null && keys.escapeKey.wasPressedThisFrame) ||
             (mouse != null && mouse.rightButton.wasPressedThisFrame) ||
-            (pad != null && (pad.buttonEast.wasPressedThisFrame || pad.startButton.wasPressedThisFrame)))
+            (pad != null && (pad.buttonEast.wasPressedThisFrame || pad.startButton.wasPressedThisFrame))))
         {
             GameAudio.Play(GameSound.UiClick, 0.7f);
             Close();

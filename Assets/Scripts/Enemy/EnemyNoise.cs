@@ -31,9 +31,20 @@ public static class EnemyNoise
 
     public static event Action<Vector3, float> Heard;
 
+    /// <summary>いま知らせているのは、おとりの音（敵は調べに来るが、倒れた敵の出直しは早まらない）</summary>
+    public static bool IsLure { get; private set; }
+
     public static void Emit(Vector3 position, float loudness)
     {
         if (loudness <= 0f) return;
         Heard?.Invoke(position, Mathf.Min(loudness, MaxLoudness));
+    }
+
+    /// <summary>おとりの音（ラジオ）</summary>
+    public static void Lure(Vector3 position, float loudness)
+    {
+        IsLure = true;
+        try { Emit(position, loudness); }
+        finally { IsLure = false; }
     }
 }

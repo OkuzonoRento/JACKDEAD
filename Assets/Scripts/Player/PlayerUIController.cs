@@ -97,7 +97,7 @@ public class PlayerUIController : MonoBehaviour
         }
 
         bool watchingScreen = hasSpectated && WorldScreen.IsChoosing(spectated);
-        HideBottomHud(WorldScreen.IsOpen || watchingScreen);
+        HideBottomHud(WorldScreen.IsOpen || watchingScreen || MapScreen.IsOpen);
         HideStatusHud(WorldScreen.CoversStatusHud || (watchingScreen && spectated.panelSlot >= HospitalMonitor.FirstSyncId));
 
         // スタミナの更新 (PlayerMovementから取得)
@@ -105,7 +105,35 @@ public class PlayerUIController : MonoBehaviour
         {
             float stamina = hasSpectated ? spectated.stamina : playerMovement.CurrentStamina;
             staminaSlider.value = stamina / 100f;
+            TintStamina(IsViewedEnergized());
         }
+    }
+
+    [Header("エナジードリンクが効いている間のスタミナの色")]
+    [SerializeField] private Color energizedStaminaColor = new Color(0.2f, 0.92f, 1f);
+
+    private Graphic staminaFill;
+    private Color staminaColor;
+    private MapGenerator map;
+
+    private bool IsViewedEnergized()
+    {
+        if (!hasSpectated) return playerController != null && playerController.IsEnergized;
+        if (map == null) map = FindAnyObjectByType<MapGenerator>();
+        return map != null && spectated.energyLevel > 0 && spectated.energyLevel == map.CurrentStageLevel;
+    }
+
+    private void TintStamina(bool energized)
+    {
+        if (staminaFill == null)
+        {
+            if (staminaSlider.fillRect == null) return;
+            staminaFill = staminaSlider.fillRect.GetComponent<Graphic>();
+            if (staminaFill == null) return;
+            staminaColor = staminaFill.color;
+        }
+        Color color = energized ? energizedStaminaColor : staminaColor;
+        if (staminaFill.color != color) staminaFill.color = color;
     }
 
     private bool hasSpectated;
@@ -299,6 +327,8 @@ public class PlayerUIController : MonoBehaviour
         UpdateNameAndWeight(selectedIndex);
     }
 
+    private PlayerGun gun;
+
     private ItemDataAsset GetSlotItem(int i)
     {
         if (hasSpectated)
@@ -311,7 +341,15 @@ public class PlayerUIController : MonoBehaviour
         if (selectedNameText != null)
         {
             ItemDataAsset sel = GetSlotItem(selectedIndex);
-            selectedNameText.text = sel != null ? sel.ItemName : "";
+            // 装備は、名前の後ろに使うキー（投げて使う物は投げるキー）を出す。銃は込めた数も
+            if (gun == null && playerController != null) gun = playerController.GetComponent<PlayerGun>();
+            bool own = !hasSpectated && sel != null && sel.IsGun && gun != null;
+            string key = sel == null ? "" : sel.IsUsable ? KeyBindings.KeyboardDisplay("Use")
+                : sel.IsThrownTool ? KeyBindings.KeyboardDisplay("Drop") : "";
+            string label = sel == null ? ""
+                : sel.Label(hasSpectated ? spectated.Charge(selectedIndex) : playerController.GetHeldCharge(selectedIndex));
+            if (own && gun.IsReloading) label = $"{sel.ItemName}  {Localization.T("装填中", "RELOADING")}";
+            selectedNameText.text = key == "" ? label : $"{label}  [{key}]";
         }
 
         if (weightText != null)

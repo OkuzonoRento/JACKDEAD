@@ -97,12 +97,50 @@ public class PlayerController : MonoBehaviour
     private readonly bool[] heldFuseActive = new bool[3];
     // 持っている物の、1個ずつの売値（0 = 基準の価格）
     private readonly int[] heldValue = new int[3];
+    // 持っている物の弾の数（銃に込めてある数・箱に残っている数）
+    private readonly int[] heldCharge = new int[3];
+
+    public int GetHeldCharge(int slot) =>
+        Inventory != null && slot >= 0 && slot < Inventory.Length && slot < heldCharge.Length && Inventory[slot] != null ? heldCharge[slot] : 0;
+
+    public void SetHeldCharge(int slot, int value)
+    {
+        if (slot < 0 || slot >= heldCharge.Length || Inventory[slot] == null) return;
+        heldCharge[slot] = Mathf.Max(0, value);
+        SaveInventoryToData();
+    }
+
+    /// <summary>持っている弾の合計（使える枠の弾）</summary>
+    public int AmmoCount()
+    {
+        int total = 0;
+        for (int i = 0; i < UsableSlots; i++)
+            if (Inventory[i] != null && Inventory[i].Kind == ItemKind.Ammo) total += heldCharge[i];
+        return total;
+    }
+
+    /// <summary>持っている弾から、最大 wanted 発を取り出す。使い切った弾はなくなる。取り出した数を返す</summary>
+    public int TakeAmmo(int wanted)
+    {
+        int taken = 0;
+        for (int i = 0; i < UsableSlots && taken < wanted; i++)
+        {
+            if (Inventory[i] == null || Inventory[i].Kind != ItemKind.Ammo) continue;
+            int use = Mathf.Min(wanted - taken, heldCharge[i]);
+            heldCharge[i] -= use;
+            taken += use;
+            if (heldCharge[i] <= 0) Inventory[i] = null;
+        }
+        SaveInventoryToData();
+        return taken;
+    }
     private MapGenerator priceSource;
 
     /// <summary>そのスロットの物の売値（持っていなければ 0）</summary>
     public int GetHeldValue(int slot)
     {
         if (Inventory == null || slot < 0 || slot >= Inventory.Length || Inventory[slot] == null) return 0;
+        if (Inventory[slot].IsEquipment) return 0; // 装備は売れない
         if (slot < heldValue.Length && heldValue[slot] > 0) return heldValue[slot];
 
         if (priceSource == null) priceSource = FindAnyObjectByType<MapGenerator>();
@@ -277,6 +315,7 @@ public class PlayerController : MonoBehaviour
             {
                 Inventory[to] = Inventory[from];
                 heldValue[to] = heldValue[from];
+                heldCharge[to] = heldCharge[from];
                 heldFuse[to] = heldFuse[from];
                 heldFuseActive[to] = heldFuseActive[from];
                 Inventory[from] = null;
@@ -375,6 +414,8 @@ public class PlayerController : MonoBehaviour
                     Inventory[i] = PlayerData.Inventory[i];
                     bool saved = PlayerData.InventoryValues != null && i < PlayerData.InventoryValues.Length;
                     heldValue[i] = saved && Inventory[i] != null ? PlayerData.InventoryValues[i] : 0;
+                    bool charged = PlayerData.InventoryCharges != null && i < PlayerData.InventoryCharges.Length;
+                    heldCharge[i] = charged && Inventory[i] != null ? Mathf.Min(PlayerData.InventoryCharges[i], Inventory[i].Capacity) : 0;
                 }
             }
 
@@ -696,6 +737,8 @@ public class PlayerController : MonoBehaviour
             PlayerData.TotalRepaidDebt = 0;
             PlayerData.Inventory = new ItemDataAsset[3];
             PlayerData.Body = 0;
+            PlayerData.EnergyLevel = 0;
+            PlayerData.InventoryCharges = new int[3];
         }
 
         for (int i = 0; i < Inventory.Length; i++)
@@ -797,37 +840,9 @@ public class PlayerController : MonoBehaviour
 
         if (itemDataToDrop.ItemPrefab != null)
         {
-            GameObject droppedObj = Instantiate(itemDataToDrop.ItemPrefab, spawnPosition, Quaternion.identity);
-            droppedObj.layer = LayerMask.NameToLayer("Items");
-
-            Item itemComp = droppedObj.GetComponent<Item>();
-            if (itemComp == null) itemComp = droppedObj.AddComponent<Item>();
-            itemComp.SetItemData(itemDataToDrop);
-            itemComp.NetId = GameplaySync.AllocateDropId();
-            int value = GetHeldValue(slotIndex);
-            itemComp.SetValue(value);
-
-            Rigidbody rb = droppedObj.GetComponent<Rigidbody>();
-            if (rb == null) rb = droppedObj.AddComponent<Rigidbody>();
-            rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic; // 速く投げても、壁や敵をすり抜けないように
-
-            rb.linearVelocity = Vector3.zero;
-            rb.AddForce(velocity, ForceMode.VelocityChange);
-
             // 時限爆弾なら、持っている間に進んだ導火線の残りを引き継ぐ（投げた本人には少しの間当たらない）
-            float fuseToCarry = -1f;
-            BombBox bomb = droppedObj.GetComponent<BombBox>();
-            if (bomb != null)
-            {
-                if (heldFuseActive[slotIndex])
-                {
-                    fuseToCarry = heldFuse[slotIndex];
-                    bomb.SetRemaining(fuseToCarry);
-                }
-            }
-            GameplaySync.NotifyItemDropped(itemComp, itemDataToDrop, spawnPosition, velocity, fuseToCarry, value);
-            ItemImpactNoise.Attach(droppedObj); // 音は、ぶつかったときに、ぶつかった場所で出る
-            if (thrown && !itemDataToDrop.IsBomb && !TutorialMode.IsActive) ScrapThrowImpact.Attach(droppedObj, this, throwImpact); // 爆弾は BombBox が処理する
+            float fuseToCarry = itemDataToDrop.IsBomb && heldFuseActive[slotIndex] ? heldFuse[slotIndex] : -1f;
+            SpawnWorldItem(itemDataToDrop, spawnPosition, velocity, GetHeldValue(slotIndex), fuseToCarry, thrown, heldCharge[slotIndex]);
             if (thrown) GameAudio.Play(GameSound.Throw, 0.7f);
 
             Debug.Log($"[インベントリ] {itemDataToDrop.ItemName} を投げました（重さ: {itemDataToDrop.ItemWeight}）。");
@@ -839,7 +854,45 @@ public class PlayerController : MonoBehaviour
         SaveInventoryToData();
     }
 
-    /// <summary>持っているアイテムを、ワールドに出さずにすべて壊す（落下死）</summary>
+    /// <summary>物をワールドに出す（マルチプレイでは他の人にも同じ物が出る）。持ち物から出すときと、ショップの機械から出るときに使う</summary>
+    /// <param name="bombFuse">時限爆弾の導火線の残り（負なら指定なし）</param>
+    /// <param name="thrown">投げた（スクラップは当てた相手に効く。ラジオは鳴り出す）</param>
+    /// <param name="charge">弾の数（負なら、新しい物の数）</param>
+    public void SpawnWorldItem(ItemDataAsset data, Vector3 position, Vector3 velocity, int value = 0, float bombFuse = -1f, bool thrown = false, int charge = -1)
+    {
+        if (data == null || data.ItemPrefab == null) return;
+
+        GameObject obj = Instantiate(data.ItemPrefab, position, Quaternion.identity);
+        obj.layer = LayerMask.NameToLayer("Items");
+
+        Item item = obj.GetComponent<Item>();
+        if (item == null) item = obj.AddComponent<Item>();
+        item.SetItemData(data);
+        item.NetId = GameplaySync.AllocateDropId();
+        item.SetValue(value);
+        item.SetCharge(charge);
+
+        Rigidbody rb = obj.GetComponent<Rigidbody>();
+        if (rb == null) rb = obj.AddComponent<Rigidbody>();
+        rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic; // 速く投げても、壁や敵をすり抜けないように
+
+        rb.linearVelocity = Vector3.zero;
+        rb.AddForce(velocity, ForceMode.VelocityChange);
+
+        BombBox bomb = obj.GetComponent<BombBox>();
+        if (bomb != null && bombFuse >= 0f) bomb.SetRemaining(bombFuse);
+
+        GameplaySync.NotifyItemDropped(item, data, position, velocity, bombFuse, value, thrown, item.Charge);
+        ItemImpactNoise.Attach(obj); // 音は、ぶつかったときに、ぶつかった場所で出る
+
+        if (!thrown || data.IsBomb) return; // 爆弾は BombBox が処理する
+        if (data.Kind == ItemKind.Radio) ThrownRadio.Attach(obj);
+        // 当てて効くのは、スクラップと、スタンガンだけ（ほかの装備は、当てても何も起きない）
+        bool hits = !data.IsEquipment || data.Kind == ItemKind.StunGun;
+        if (hits && !TutorialMode.IsActive) ScrapThrowImpact.Attach(obj, this, throwImpact);
+    }
+
+    /// <summary>持っているアイテムを、ワールドに出さずにすべて壊す（落下死）。装備は壊れず、最後に立っていた場所に残る</summary>
     private void BreakAllItems()
     {
         if (Inventory == null) return;
@@ -847,6 +900,11 @@ public class PlayerController : MonoBehaviour
         for (int i = 0; i < Inventory.Length; i++)
         {
             if (Inventory[i] == null) continue;
+            if (Inventory[i].IsEquipment)
+            {
+                SpawnDroppedItem(i, lastSafePosition + Vector3.up * (1f + i * 0.4f), Vector3.zero);
+                continue;
+            }
             Debug.Log($"[インベントリ] {Inventory[i].ItemName} は落下で壊れました。");
             if (!Inventory[i].IsBomb) StageRecords.AddBroken(GetHeldValue(i));
             Inventory[i] = null;
@@ -871,24 +929,59 @@ public class PlayerController : MonoBehaviour
         }
     }
 
-    // アイテムの「使用」は、効果がまだ無いため、いまは使えない（キー設定や項目は残してある）。
-    // 効果を実装したら、true にして、下の消費の処理を各アイテムの効果に置き換える
-    [Header("アイテム使用")]
-    [Tooltip("オフの間は、アイテムを使えない（使ってもインベントリから消えない）")]
-    [SerializeField] private bool itemUseEnabled = false;
-
+    /// <summary>選んでいる物を使う。使えるのは回復キット・鎮静剤・エナジードリンク（効き目が無いときは、減らない）</summary>
     public void UseSelectedInventoryItem()
     {
-        if (!itemUseEnabled) return;
+        if (IsDown || !statusInitialized || IsInvulnerable()) return;
         if (selectedSlotIndex < 0 || selectedSlotIndex >= Inventory.Length) return;
 
-        ItemDataAsset itemDataToUse = Inventory[selectedSlotIndex];
-        if (itemDataToUse == null) return;
+        ItemDataAsset item = Inventory[selectedSlotIndex];
+        if (item == null || !item.IsUsable) return;
 
-        Debug.Log($"[インベントリ] {itemDataToUse.ItemName} を使用しました！");
+        switch (item.Kind)
+        {
+            case ItemKind.Medkit:
+                if (_health >= _maxHealth - 0.5f) return;
+                RestoreHealth(item.Power);
+                GameAudio.Play(GameSound.Heal, 0.9f);
+                break;
+            case ItemKind.Sedative:
+                if (_sanity >= _maxSanity - 0.5f) return;
+                RestoreSanity(item.Power);
+                GameAudio.Play(GameSound.Heal, 0.8f, 0.8f);
+                break;
+            default:
+                if (IsEnergized || PlayerData == null) return;
+                PlayerData.EnergyLevel = CurrentLevel;
+                energyStrength = item.Power;
+                GameAudio.Play(GameSound.Drink, 0.9f);
+                break;
+        }
+
+        Debug.Log($"[インベントリ] {item.ItemName} を使いました。");
         Inventory[selectedSlotIndex] = null;
         SaveInventoryToData();
     }
+
+    [Header("エナジードリンク")]
+    [SerializeField, Range(0f, 0.9f), Tooltip("効いている間の、スタミナの消費の減り方（飲んだ物に指定がないとき。0.5 = 半分）")]
+    private float energyStrength = 0.5f;
+
+    /// <summary>いまのステージ番号（病院にいる間は、次のステージの番号）</summary>
+    private int CurrentLevel
+    {
+        get
+        {
+            if (priceSource == null) priceSource = FindAnyObjectByType<MapGenerator>();
+            return priceSource != null ? priceSource.CurrentStageLevel : 0;
+        }
+    }
+
+    /// <summary>エナジードリンクが効いているステージ番号（飲んでいなければ 0）</summary>
+    public int EnergyLevel => PlayerData != null ? PlayerData.EnergyLevel : 0;
+
+    /// <summary>エナジードリンクが効いている（飲んだステージの間。病院で飲むと、次のステージの間）</summary>
+    public bool IsEnergized => EnergyLevel > 0 && EnergyLevel == CurrentLevel;
 
     public bool HasInventorySpace()
     {
@@ -902,13 +995,14 @@ public class PlayerController : MonoBehaviour
 
     /// <param name="bombFuse">時限爆弾を拾うとき、その時点の導火線の残り（負なら満タンから）</param>
     /// <param name="value">その1個の売値（負なら基準の価格）</param>
-    public bool TryAddItem(ItemDataAsset itemData, float bombFuse = -1f, int value = -1)
+    /// <param name="charge">弾の数（負なら、新しい物の数）</param>
+    public bool TryAddItem(ItemDataAsset itemData, float bombFuse = -1f, int value = -1, int charge = -1)
     {
         if (itemData == null || Inventory == null) return false;
 
         if (selectedSlotIndex >= 0 && selectedSlotIndex < UsableSlots && Inventory[selectedSlotIndex] == null)
         {
-            StoreItem(selectedSlotIndex, itemData, bombFuse, value);
+            StoreItem(selectedSlotIndex, itemData, bombFuse, value, charge);
             return true;
         }
 
@@ -916,7 +1010,7 @@ public class PlayerController : MonoBehaviour
         {
             if (Inventory[i] == null)
             {
-                StoreItem(i, itemData, bombFuse, value);
+                StoreItem(i, itemData, bombFuse, value, charge);
                 return true;
             }
         }
@@ -924,9 +1018,10 @@ public class PlayerController : MonoBehaviour
         return false;
     }
 
-    private void StoreItem(int slot, ItemDataAsset itemData, float bombFuse, int value)
+    private void StoreItem(int slot, ItemDataAsset itemData, float bombFuse, int value, int charge)
     {
         Inventory[slot] = itemData;
+        heldCharge[slot] = charge >= 0 ? Mathf.Min(charge, itemData.Capacity) : itemData.StartCharge;
         heldValue[slot] = Mathf.Max(0, value);
         heldFuseActive[slot] = itemData.IsBomb && bombFuse > 0f;
         if (heldFuseActive[slot]) heldFuse[slot] = bombFuse;
@@ -959,7 +1054,8 @@ public class PlayerController : MonoBehaviour
     public float BetPriceMultiplier => 1f + LowSanityDebuff * betPenaltyAtZeroSanity;
 
     /// <summary>スタミナの消費にかける倍率。デバフ中は上がる</summary>
-    public float StaminaDrainMultiplier => 1f + LowSanityDebuff * staminaPenaltyAtZeroSanity;
+    public float StaminaDrainMultiplier =>
+        (1f + LowSanityDebuff * staminaPenaltyAtZeroSanity) * (IsEnergized ? 1f - energyStrength : 1f);
 
     /// <summary>ドーパミンが多いときの、ギャンブルの獲得額の倍率</summary>
     public float GamblePayoutMultiplier =>
@@ -991,13 +1087,14 @@ public class PlayerController : MonoBehaviour
     }
 
     /// <summary>
-    /// クリア精算時にインベントリ内のアイテムをすべて空にして保存する
+    /// クリア精算時に、持っているスクラップをすべて空にして保存する（装備は持ったまま）
     /// </summary>
     public void ClearAllInventoryItems()
     {
         if (Inventory == null) return;
         for (int i = 0; i < Inventory.Length; i++)
         {
+            if (Inventory[i] != null && Inventory[i].IsEquipment) continue;
             Inventory[i] = null;
             if (i < heldFuseActive.Length) heldFuseActive[i] = false;
         }
@@ -1083,11 +1180,16 @@ public class PlayerController : MonoBehaviour
             {
                 PlayerData.InventoryValues = new int[3];
             }
+            if (PlayerData.InventoryCharges == null || PlayerData.InventoryCharges.Length < 3)
+            {
+                PlayerData.InventoryCharges = new int[3];
+            }
             for (int i = 0; i < 3; i++)
             {
                 PlayerData.Inventory[i] = Inventory[i];
-                if (Inventory[i] == null) heldValue[i] = 0; // 空いたスロットに、前の値段を残さない
+                if (Inventory[i] == null) heldValue[i] = heldCharge[i] = 0; // 空いたスロットに、前の値段や弾を残さない
                 PlayerData.InventoryValues[i] = heldValue[i];
+                PlayerData.InventoryCharges[i] = heldCharge[i];
             }
         }
     }

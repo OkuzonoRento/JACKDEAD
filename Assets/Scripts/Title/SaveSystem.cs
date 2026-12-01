@@ -11,6 +11,8 @@ public class PlayerSaveEntry
     public float sanity = -1f;
     public float dopamine = 0f;
     public int body = 0;           // 体の状態（BodyCode の形。0 = 全部そろっている）
+    public string[] equipment = new string[0]; // 持っている装備（持ち物の枠の順の、アセット名。装備でない枠は空文字）
+    public int energyLevel = 0;    // エナジードリンクが効いているステージ番号
 }
 
 [System.Serializable]
@@ -22,6 +24,8 @@ public class GameSaveData
     public int currentDay = 1;           // 経過日数
     public int totalRepaid = 0;          // total repaid debt (continues past full repayment for endless mode)
     public bool atHospital = false;      // 病院に寄っている（currentDay は、そのあとのステージ）
+    // トラックに積んである装備（アセット名）。スクラップは残さない
+    public System.Collections.Generic.List<string> truckEquipment = new System.Collections.Generic.List<string>();
 
     // 体のパーツ（true = 残っている, false = 売却済み）
     public bool hasLeftArm = true;

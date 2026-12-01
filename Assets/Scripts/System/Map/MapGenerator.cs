@@ -146,6 +146,15 @@ public class MapGenerator : MonoBehaviour
     [SerializeField, Range(0f, 0.9f), Tooltip("生成するときの、1個ずつの金額の揺れ幅（0.2 なら基準の ±20%）")]
     private float scrapPriceVariance = 0.2f;
 
+    [Header("装備（病院のショップで売る道具。自然には出ない）")]
+    [SerializeField, Tooltip("ここに入れた物は、ゲーム画面で読み込まれる（持ち物や荷台の装備を、セーブから戻せる）")]
+    private List<ItemDataAsset> equipmentList = new List<ItemDataAsset>();
+
+    /// <summary>続きから始めるとき、最初のマップを作った後にトラックへ出す装備（アセット名）</summary>
+    private List<string> savedEquipment;
+
+    public void SetSavedEquipment(List<string> names) => savedEquipment = names;
+
     // --- 内部固定パラメータ（static不使用） ---
     private const float RoomChipBasePitch = -90f;
     private const int RightAngleDegrees = 90;
@@ -201,6 +210,10 @@ public class MapGenerator : MonoBehaviour
     private const double PriceRoundingMinValue = 100;
 
     public int CurrentStageLevel => currentStageLevel;
+    /// <summary>部屋1つの大きさ（m）</summary>
+    public float TileSize => tileSize;
+    /// <summary>マップを作り直すたびに増える番号（地図の探索を、最初からにする）</summary>
+    public int GenerationId { get; private set; }
 
     private readonly int[] allowedRotationAngles = { 0, 90, 180, 270 };
     private readonly int[] nonRotatedAngles = { 0 };
@@ -304,7 +317,7 @@ public class MapGenerator : MonoBehaviour
     /// </summary>
     public int GetScrapValue(ItemDataAsset item)
     {
-        if (item == null) return 0;
+        if (item == null || item.IsEquipment) return 0; // 装備は売れない
         return Mathf.RoundToInt(item.Amount * CurrentPriceMultiplier);
     }
 
@@ -383,6 +396,8 @@ public class MapGenerator : MonoBehaviour
         RollQuotaForCurrentLevel();
         Debug.Log($"[MAP] 借金総額: ${TotalDebt:N0} / STAGE {currentStageLevel} ノルマ: ${currentMapQuota:N0}");
         GenerateMap();
+        Equipment.Restore(savedEquipment);
+        savedEquipment = null;
     }
 
     public void GenerateMap()
@@ -437,7 +452,26 @@ public class MapGenerator : MonoBehaviour
         Debug.Log(IsHospital
             ? $"[MAP] 病院（次は STAGE {currentStageLevel}）"
             : $"[MAP] STAGE {currentStageLevel} 開始！ 部屋数: {GetRoomCountForLevel(currentStageLevel)} / 新ノルマ: ${currentMapQuota:N0}");
+        List<Equipment.Packed> cargo = Equipment.Pack(); // 装備は、次の場所のトラックへ運ぶ
+        RemoveDroppedItems();
         GenerateMap();
+        Equipment.Unpack(cargo);
+    }
+
+    /// <summary>
+    /// 前のマップに落ちたままの物（落とした・投げたスクラップ、敵が投げた箱）を消す。
+    /// マップに置いた物はマップと一緒に消え（ClearGeneratedMap）、装備はトラックへ運ぶ
+    /// </summary>
+    private void RemoveDroppedItems()
+    {
+        foreach (Item item in FindObjectsByType<Item>(FindObjectsSortMode.None))
+        {
+            // 子になっている物（マップの物・人が手に持っている見た目）と装備は、ここでは扱わない
+            if (item.transform.parent != null || (item.ItemData != null && item.ItemData.IsEquipment)) continue;
+
+            item.gameObject.SetActive(false); // 破棄は次のフレームなので、先に止める（箱が爆発しないように）
+            Destroy(item.gameObject);
+        }
     }
 
     /// <summary>病院：決まった1部屋と、トラックだけを置く</summary>
@@ -480,6 +514,7 @@ public class MapGenerator : MonoBehaviour
             child.gameObject.SetActive(false);
             Destroy(child.gameObject);
         }
+        GenerationId++;
         generatedRooms.Clear();
         spawnedRoomList.Clear();
         spawnedSlotList.Clear();

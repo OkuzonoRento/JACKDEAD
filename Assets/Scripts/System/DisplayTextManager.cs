@@ -145,14 +145,7 @@ public class DisplayTextManager : MonoBehaviour
     {
         const float Margin = 0.25f; // m
 
-        if (area == null)
-        {
-            foreach (BoxCollider box in GetComponents<BoxCollider>())
-            {
-                if (box.isTrigger) { area = box; break; }
-            }
-            if (area == null) return false;
-        }
+        if (!FindArea()) return false;
 
         Vector3 local = area.transform.InverseTransformPoint(worldPoint) - area.center;
         Vector3 scale = area.transform.lossyScale;
@@ -162,14 +155,38 @@ public class DisplayTextManager : MonoBehaviour
     }
 
     /// <summary>
-    /// レベルクリア精算時にバス内の床置きスクラップをすべて消去する
+    /// 荷台の床の少し上の点。u は箱の x 方向、v は z 方向の割合（0〜1）
+    /// </summary>
+    public Vector3 CargoPoint(float u, float v)
+    {
+        if (!FindArea()) return transform.position + Vector3.up;
+
+        Vector3 local = area.center + Vector3.Scale(area.size, new Vector3(u - 0.5f, 0f, v - 0.5f));
+        Vector3 point = area.transform.TransformPoint(local);
+        float floor = area.transform.TransformPoint(area.center - Vector3.up * (area.size.y * 0.5f)).y;
+        point.y = floor + 0.3f;
+        return point;
+    }
+
+    private bool FindArea()
+    {
+        if (area != null) return true;
+        foreach (BoxCollider box in GetComponents<BoxCollider>())
+        {
+            if (box.isTrigger) { area = box; break; }
+        }
+        return area != null;
+    }
+
+    /// <summary>
+    /// レベルクリア精算時にバス内の床置きスクラップをすべて消去する（装備は残す）
     /// </summary>
     public void ClearBusScrapItems()
     {
         itemsInBus.RemoveWhere(item => item == null);
         foreach (var item in itemsInBus)
         {
-            if (item != null)
+            if (item != null && (item.ItemData == null || !item.ItemData.IsEquipment))
             {
                 Destroy(item.gameObject);
             }

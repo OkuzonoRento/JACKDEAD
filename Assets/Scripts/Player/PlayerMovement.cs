@@ -217,20 +217,27 @@ public class PlayerMovement : MonoBehaviour
     private Vector3 panelCamPos, panelFromPos, panelReturnFrom, panelSavedLocalPos;
     private Quaternion panelCamRot, panelFromRot;
     private float panelFov, panelFromFov, panelDuration, panelElapsed;
+    private float panelSavedYaw, panelSavedPitch;
 
     /// <summary>画面に寄って見ている（戻している途中も含む）</summary>
     public bool IsPanelView => panelView || panelReturn > 0f;
 
-    /// <summary>移動と視点を止めて、カメラをこの位置・向きへ寄せる</summary>
+    /// <summary>移動と視点を止めて、カメラをこの位置・向きへ寄せる。寄っている間に呼ぶと、寄り先を変える</summary>
     public void BeginPanelView(Vector3 cameraPosition, Quaternion cameraRotation, float fov, float duration)
     {
         if (cameraTransform == null) return;
+        // 戻る先は、体から見ていたときの位置と向き（寄っている途中の値は覚えない）
+        if (!panelView && panelReturn <= 0f)
+        {
+            panelSavedLocalPos = cameraTransform.localPosition;
+            panelSavedYaw = transform.eulerAngles.y;
+            panelSavedPitch = cameraPitch;
+        }
         panelView = true;
         panelReturn = 0f;
         moveInput = Vector2.zero;
         lookInput = Vector2.zero;
 
-        panelSavedLocalPos = cameraTransform.localPosition;
         panelFromPos = cameraTransform.position;
         panelFromRot = cameraTransform.rotation;
         panelFromFov = targetCamera != null ? targetCamera.fieldOfView : normalFOV;
@@ -241,18 +248,22 @@ public class PlayerMovement : MonoBehaviour
         panelElapsed = 0f;
     }
 
-    /// <summary>寄るのをやめる。向きはそのまま（画面の方を向いたまま）、位置だけを体へ戻す</summary>
-    public void EndPanelView()
+    /// <summary>寄るのをやめて、位置を体へ戻す</summary>
+    /// <param name="keepFacing">true なら、向きはそのまま（画面の方を向いたまま）。false なら、寄る前の向きへすぐ戻す</param>
+    public void EndPanelView(bool keepFacing = true)
     {
         if (!panelView || cameraTransform == null) return;
         panelView = false;
 
         Vector3 position = cameraTransform.position;
         Vector3 angles = cameraTransform.eulerAngles;
-        transform.rotation = Quaternion.Euler(0f, angles.y, 0f);
-        ResetLook(Mathf.DeltaAngle(0f, angles.x));
+        transform.rotation = Quaternion.Euler(0f, keepFacing ? angles.y : panelSavedYaw, 0f);
+        ResetLook(keepFacing ? Mathf.DeltaAngle(0f, angles.x) : panelSavedPitch);
         cameraTransform.localRotation = Quaternion.Euler(cameraPitch, 0f, 0f);
         cameraTransform.position = position;
+        // 別の向きから見ていたときは、戻る動きを挟まずに、体の位置へ
+        if (!keepFacing) cameraTransform.localPosition = panelSavedLocalPos;
+        if (!keepFacing && targetCamera != null) targetCamera.fieldOfView = normalFOV;
 
         panelReturnFrom = cameraTransform.localPosition;
         panelReturn = PanelReturnSeconds;
@@ -414,6 +425,12 @@ public class PlayerMovement : MonoBehaviour
     public void ResetLook(float pitch)
     {
         cameraPitch = Mathf.Clamp(pitch, upLookLimit, downLookLimit);
+    }
+
+    /// <summary>銃を撃った反動で、視点が上へ跳ねる</summary>
+    public void Kick(float degrees)
+    {
+        if (!isControlLocked) ResetLook(cameraPitch - degrees);
     }
 
     /// <summary>指定の速度で吹き飛ばす（水平成分は空気抵抗で弱まり、地面に着くと終わる）</summary>

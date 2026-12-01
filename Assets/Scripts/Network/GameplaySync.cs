@@ -46,7 +46,9 @@ public class GameplaySync : MonoBehaviour
         EnemyKilled = 26,     // ホスト → 投げた物で敵を倒した参加者
         EnemyHurt = 27,       // id = 敵のNetId / v1 = 当たった場所。ホスト → 参加者（当てた手応えを全員の画面に出す）
         EnemySpawn = 28,      // id = 新しい敵のNetId / v1 = 位置 / v2 = (向きY, 最初に出した順の番号, 0)。出直し。ホスト → 参加者
-        BoxHit = 29           // id = 当てられたプレイヤーの席番号 / v1 = (ダメージ, スタン秒数, 箱の持ち主の席番号)。箱を受け持つ人 → 当てられた人
+        BoxHit = 29,          // id = 当てられたプレイヤーの席番号 / v1 = (ダメージ, スタン秒数, 箱の持ち主の席番号)。箱を受け持つ人 → 当てられた人
+        GunFire = 30,         // id = 撃った人の席番号 / v1 = 銃口の位置 / v2 = 向き / text = 散らばりの番号。撃った本人 → 全員
+        GunHit = 31           // id = 撃たれたプレイヤーの席番号 / v1 = 吹き飛ぶ速さ / v2 = (ダメージ, 撃った人の席番号, 0)。撃った本人 → 撃たれた人
     }
 
     private struct NetEvent
@@ -197,7 +199,9 @@ public class GameplaySync : MonoBehaviour
 
     /// <param name="bombFuse">時限爆弾なら導火線の残り（秒）。負なら指定なし</param>
     /// <param name="value">その1個の売値。負なら基準の価格</param>
-    public static void NotifyItemDropped(Item item, ItemDataAsset data, Vector3 position, Vector3 velocity, float bombFuse = -1f, int value = -1)
+    /// <param name="thrown">投げた（ラジオは、全員の画面で鳴り出す）</param>
+    /// <param name="charge">弾の数（負なら、新しい物の数）</param>
+    public static void NotifyItemDropped(Item item, ItemDataAsset data, Vector3 position, Vector3 velocity, float bombFuse = -1f, int value = -1, bool thrown = false, int charge = -1)
     {
         if (Instance == null || item == null || item.NetId == 0 || data == null) return;
         Instance.claimedIds.Remove(item.NetId);
@@ -211,9 +215,9 @@ public class GameplaySync : MonoBehaviour
             bomb.OwnerId = owner;
         }
 
-        // "アセット名|導火線の残り|売値|爆弾の持ち主の席番号"
+        // "アセット名|導火線の残り|売値|爆弾の持ち主の席番号|投げたか(1/0)|弾の数"
         System.Globalization.CultureInfo invariant = System.Globalization.CultureInfo.InvariantCulture;
-        string text = $"{data.name}|{bombFuse.ToString("F2", invariant)}|{value.ToString(invariant)}|{owner.ToString(invariant)}";
+        string text = $"{data.name}|{bombFuse.ToString("F2", invariant)}|{value.ToString(invariant)}|{owner.ToString(invariant)}|{(thrown ? 1 : 0)}|{charge.ToString(invariant)}";
         Instance.Send(new NetEvent
         {
             type = EventType.ItemDrop, id = item.NetId, text = text, v1 = position, v2 = velocity
@@ -262,8 +266,27 @@ public class GameplaySync : MonoBehaviour
         Instance.Send(new NetEvent { type = EventType.PlayerStun, id = (int)clientId, v1 = new Vector3(seconds, 0f, 0f) });
     }
 
-    /// <summary>投げた物を敵に当てた：ソロとホストはその場で、参加者はホストに頼んで、ダメージとスタンを与える</summary>
-    public static void HitEnemy(EnemyBrain enemy, float damage, float stunSeconds, Vector3 hitPoint)
+    /// <summary>銃を撃った：他の人の画面にも、銃口の光と音を出す</summary>
+    public static void NotifyGunFire(Vector3 muzzle, Vector3 forward, int seed)
+    {
+        if (Instance == null) return;
+        Instance.Send(new NetEvent
+        {
+            type = EventType.GunFire, id = (int)LocalSeat, v1 = muzzle, v2 = forward,
+            text = seed.ToString(System.Globalization.CultureInfo.InvariantCulture)
+        });
+    }
+
+    /// <summary>銃が他のプレイヤーに当たった：撃たれた人の画面で、ダメージを受けて吹き飛ぶ</summary>
+    public static void NotifyGunHit(ulong clientId, float damage, Vector3 launch)
+    {
+        if (Instance == null) return;
+        Instance.Send(new NetEvent { type = EventType.GunHit, id = (int)clientId, v1 = launch, v2 = new Vector3(damage, LocalSeat, 0f) });
+    }
+
+    /// <summary>投げた物・撃った弾を敵に当てた：ソロとホストはその場で、参加者はホストに頼んで、ダメージとスタンを与える</summary>
+    /// <param name="push">敵を押す速さ（撃ったとき）</param>
+    public static void HitEnemy(EnemyBrain enemy, float damage, float stunSeconds, Vector3 hitPoint, Vector3 push = default)
     {
         if (enemy == null) return;
 
@@ -274,13 +297,15 @@ public class GameplaySync : MonoBehaviour
         if (Instance == null || Instance.networkManager == null || !Instance.networkManager.IsListening
             || Instance.networkManager.IsHost)
         {
-            if (enemy.TakeThrownHit(damage, stunSeconds, hitPoint)) StageRecords.AddKill();
+            if (enemy.TakeThrownHit(damage, stunSeconds, hitPoint, ulong.MaxValue, push)) StageRecords.AddKill();
             return;
         }
 
         enemy.ShowHurt(hitPoint); // 参加者：当てた本人には、待たせずに手応えを出す
+        System.Globalization.CultureInfo invariant = System.Globalization.CultureInfo.InvariantCulture;
+        string pushText = push == Vector3.zero ? "" : $"{push.x.ToString("F2", invariant)}|{push.y.ToString("F2", invariant)}|{push.z.ToString("F2", invariant)}";
         Instance.WriteAndSend(
-            new NetEvent { type = EventType.EnemyHit, id = enemy.NetId, v1 = new Vector3(damage, stunSeconds, 0f), v2 = hitPoint },
+            new NetEvent { type = EventType.EnemyHit, id = enemy.NetId, text = pushText, v1 = new Vector3(damage, stunSeconds, 0f), v2 = hitPoint },
             NetworkManager.ServerClientId);
     }
 
@@ -528,7 +553,7 @@ public class GameplaySync : MonoBehaviour
         if (e.type == EventType.EnemyHit)
         {
             EnemyBrain enemy = networkManager.IsHost ? EnemyBrain.Find(e.id) : null;
-            if (enemy != null && enemy.TakeThrownHit(e.v1.x, e.v1.y, e.v2, senderId))
+            if (enemy != null && enemy.TakeThrownHit(e.v1.x, e.v1.y, e.v2, senderId, ParseVector(e.text)))
                 WriteAndSend(new NetEvent { type = EventType.EnemyKilled, id = e.id }, senderId);
             return;
         }
@@ -667,6 +692,23 @@ public class GameplaySync : MonoBehaviour
                 pc.Stun(e.v1.y);
                 break;
             }
+            case EventType.GunFire:
+            {
+                PlayerGun gun = FindAnyObjectByType<PlayerGun>();
+                if (gun != null && int.TryParse(e.text, System.Globalization.NumberStyles.Integer,
+                        System.Globalization.CultureInfo.InvariantCulture, out int seed))
+                    gun.ShowRemoteShot(e.v1, e.v2, seed, e.id);
+                break;
+            }
+            case EventType.GunHit:
+            {
+                if (networkManager == null || (ulong)e.id != networkManager.LocalClientId) break;
+                PlayerController pc = FindAnyObjectByType<PlayerController>();
+                if (pc == null) break;
+                pc.TakeDamage(e.v2.x, "SHOT", (long)e.v2.y);
+                pc.Launch(e.v1, 1f);
+                break;
+            }
             case EventType.PlayerStun:
             {
                 if (networkManager == null || (ulong)e.id != networkManager.LocalClientId) break;
@@ -740,7 +782,7 @@ public class GameplaySync : MonoBehaviour
         PlayerController pc = FindAnyObjectByType<PlayerController>();
         BombBox bomb = item.GetComponent<BombBox>();
         float fuse = bomb != null ? bomb.Remaining : -1f;
-        if (pc != null && item.ItemData != null && pc.TryAddItem(item.ItemData, fuse, item.CurrentValue))
+        if (pc != null && item.ItemData != null && pc.TryAddItem(item.ItemData, fuse, item.CurrentValue, item.Charge))
         {
             Destroy(item.gameObject);
             return;
@@ -749,7 +791,7 @@ public class GameplaySync : MonoBehaviour
         // 許可を待つ間にインベントリが埋まった：その場に落とし直して、全員にもう一度見えるようにする
         if (item.ItemData != null)
         {
-            NotifyItemDropped(item, item.ItemData, item.transform.position, Vector3.zero, fuse, item.CurrentValue);
+            NotifyItemDropped(item, item.ItemData, item.transform.position, Vector3.zero, fuse, item.CurrentValue, false, item.Charge);
         }
     }
 
@@ -789,6 +831,18 @@ public class GameplaySync : MonoBehaviour
             if (slot.NetId == netId) return slot;
         }
         return null;
+    }
+
+    // "x|y|z" の形（空なら 0）
+    private static Vector3 ParseVector(string text)
+    {
+        string[] parts = (text ?? "").Split('|');
+        if (parts.Length != 3) return Vector3.zero;
+        System.Globalization.CultureInfo invariant = System.Globalization.CultureInfo.InvariantCulture;
+        float.TryParse(parts[0], System.Globalization.NumberStyles.Float, invariant, out float x);
+        float.TryParse(parts[1], System.Globalization.NumberStyles.Float, invariant, out float y);
+        float.TryParse(parts[2], System.Globalization.NumberStyles.Float, invariant, out float z);
+        return new Vector3(x, y, z);
     }
 
     private static int[] ParseResults(string text)
@@ -857,6 +911,7 @@ public class GameplaySync : MonoBehaviour
         item.SetItemData(data);
         item.NetId = e.id;
         item.SetValue(value);
+        if (parts.Length > 5 && int.TryParse(parts[5], System.Globalization.NumberStyles.Integer, invariant, out int charge)) item.SetCharge(charge);
 
         Rigidbody rb = obj.GetComponent<Rigidbody>();
         if (rb == null) rb = obj.AddComponent<Rigidbody>();
@@ -867,5 +922,7 @@ public class GameplaySync : MonoBehaviour
         if (bomb != null && fuse >= 0f) bomb.SetRemaining(fuse);
         if (bomb != null && parts.Length > 3 && long.TryParse(parts[3], System.Globalization.NumberStyles.Integer, invariant, out long owner))
             bomb.OwnerId = owner;
+
+        if (parts.Length > 4 && parts[4] == "1" && data.Kind == ItemKind.Radio) ThrownRadio.Attach(obj);
     }
 }

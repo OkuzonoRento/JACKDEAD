@@ -65,7 +65,8 @@ public class GameAudio : MonoBehaviour
         AudioClip clip = Cached(sound);
         if (clip != null) return clip;
 
-        bool wide = GameSynth.IsLoop(sound) && sound != GameSound.Heartbeat;
+        // 場所のある音（ラジオ）と心臓の音は、左右に広げない
+        bool wide = GameSynth.IsLoop(sound) && sound != GameSound.Heartbeat && sound != GameSound.RadioTune;
         float[] samples = wide ? GameSynth.Widen(data) : data;
         int channels = wide ? 2 : 1;
         clip = AudioClip.Create("Game_" + sound, samples.Length / channels, channels, GameSynth.SampleRate, false);

@@ -40,6 +40,8 @@ public static class KeyBindings
         new Entry { action = "Interact", ja = "拾う・調べる", en = "INTERACT", descJa = "アイテムを拾う、レバーやスロットを使います（長押し）。", descEn = "PICK UP ITEMS AND USE LEVERS AND SLOTS. HOLD." },
         new Entry { action = "Use",      ja = "アイテムを使う", en = "USE ITEM", descJa = "選んでいるアイテムを使います。",       descEn = "USE THE SELECTED ITEM." },
         new Entry { action = "Drop",     ja = "投げる・捨てる", en = "THROW",    descJa = "選んでいるアイテムを投げます。",       descEn = "THROW THE SELECTED ITEM." },
+        new Entry { action = "Fire",     ja = "撃つ",     en = "FIRE",     descJa = "選んでいる銃を撃ちます。",             descEn = "FIRE THE SELECTED GUN." },
+        new Entry { action = "Map",      ja = "地図を見る", en = "MAP",      descJa = "押している間、手に持った端末で地図を見ます。", descEn = "HOLD TO LOOK AT THE MAP." },
         new Entry { action = "SelectSlot1", ja = "スロット 1", en = "SLOT 1", descJa = "インベントリの1番を選びます。", descEn = "SELECT INVENTORY SLOT 1." },
         new Entry { action = "SelectSlot2", ja = "スロット 2", en = "SLOT 2", descJa = "インベントリの2番を選びます。", descEn = "SELECT INVENTORY SLOT 2." },
         new Entry { action = "SelectSlot3", ja = "スロット 3", en = "SLOT 3", descJa = "インベントリの3番を選びます。", descEn = "SELECT INVENTORY SLOT 3." },
@@ -139,6 +141,16 @@ public static class KeyBindings
         string path = action.bindings[index].effectivePath;
         if (string.IsNullOrEmpty(path)) return "";
         return LocalizedControlName(path);
+    }
+
+    /// <summary>その操作の、今のキーボード・マウスの割り当ての表示名。未設定なら空文字</summary>
+    public static string KeyboardDisplay(string actionName)
+    {
+        foreach (Entry e in Entries)
+        {
+            if (e.action == actionName) return GetDisplay(e, Scheme.KeyboardMouse);
+        }
+        return "";
     }
 
     // 表示名の翻訳（日本語, 英語）。ここに無いものは、Input System の標準の名前をそのまま出す

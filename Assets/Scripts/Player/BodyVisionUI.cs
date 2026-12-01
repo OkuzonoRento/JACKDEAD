@@ -2,7 +2,7 @@ using UnityEngine;
 
 /// <summary>
 /// 目を失っているときの視界。失った目の側の半分を黒くする（両目なら全部）。
-/// 人体賭博のパネルや病院の手術モニターを見ている間だけは、黒を薄くして、かすんで読めるようにする。
+/// 人体賭博のパネルや病院の手術モニター、地図の端末を見ている間だけは、黒を薄くして、かすんで読めるようにする。
 /// 部品はシーンに置いてあり（PlayerStatusUI の子「BodyVision」。画面の表示より後ろ）、観戦中は相手の体と見ている物に合わせる。
 /// </summary>
 public class BodyVisionUI : MonoBehaviour
@@ -40,6 +40,7 @@ public class BodyVisionUI : MonoBehaviour
     private static bool LookingAtScreen()
     {
         long spectated = RemotePlayerSync.SpectatedClientId;
+        if (MapScreen.IsOpen) return true;
         if (spectated < 0) return WorldScreen.IsOpen;
         return RemotePlayerSync.Instance != null &&
                RemotePlayerSync.Instance.TryGetStatus((ulong)spectated, out RemotePlayerSync.PlayerStatus status) &&

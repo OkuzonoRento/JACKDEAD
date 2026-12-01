@@ -8,7 +8,8 @@ using UnityEngine.SceneManagement;
 
 /// <summary>
 /// スクラップ（11種類）を取り込む。Assets/Models/Scrap の scrap.json・テクスチャ・アイコンから、
-/// マテリアル・メッシュ・プレハブ・ItemDataAsset を作り、SampleScene の MapGenerator の scrapDataList を、この11種類に差し替える。
+/// マテリアル・メッシュ・プレハブ・ItemDataAsset を作り、SampleScene の MapGenerator の scrapDataList を、
+/// スタンガンを除いた10種類に差し替える（スタンガンは、病院のショップの装備）。
 /// まだ作っていなければ、スクリプトの読み込み時に自動で一度だけ実行する。作り直すときはメニューから。
 /// 金額・重さなどは、ItemDataAsset を最初に作るときだけ scrap.json の値を入れる（作り直しても、インスペクターで直した値は残る）。
 /// 元の仮アイテム（Assets/Data/Item/DebugItem_*）は残すので、scrapDataList に戻せば元通りになる。
@@ -271,6 +272,8 @@ public static class ScrapImporter
                 return;
             }
 
+            // スタンガンは、自然には出さない（病院のショップで売る。EquipmentImporter がこのモデルを使う）
+            items = items.Where(item => item.name != "Scrap_StunGun").ToList();
             SerializedObject serialized = new SerializedObject(generator);
             SerializedProperty list = serialized.FindProperty("scrapDataList");
             list.arraySize = items.Count;

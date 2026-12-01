@@ -22,21 +22,34 @@ public class Item : MonoBehaviour, IInteractable
 
     private MapGenerator mapGenerator;
 
+    // 弾の数（銃に込めてある数・箱に残っている数）。負なら、新しい物の数
+    private int charge = -1;
+
+    public int Charge => itemData == null ? 0 : charge >= 0 ? Mathf.Min(charge, itemData.Capacity) : itemData.StartCharge;
+
+    public void SetCharge(int value)
+    {
+        charge = value < 0 ? -1 : value;
+    }
+
     /// <summary>この高さより下へ落ちたアイテム（落とし穴・マップの外）は、壊れてなくなる。床の高さは 0</summary>
     public const float BreakHeight = -8f;
 
-    // 落ちているアイテムは、見つけやすいように光らせて、ぶつかり・爆発で傷むようにする（爆弾は、BombBox が扱う）
+    // 落ちているアイテムは、見つけやすいように光らせて、ぶつかり・爆発で傷むようにする（爆弾は、BombBox が扱う。装備は傷まない）
     private void Start()
     {
         if (itemData == null || itemData.IsBomb) return;
         ItemHighlight.Attach(gameObject);
-        ScrapDamage.Attach(gameObject);
+        if (!itemData.IsEquipment) ScrapDamage.Attach(gameObject);
     }
 
     // マルチプレイでは、各PCがそれぞれ自分の画面のアイテムを同じ高さで壊す
     private void Update()
     {
         if (transform.position.y >= BreakHeight) return;
+
+        // 装備はなくならない：トラックへ戻る
+        if (itemData != null && itemData.IsEquipment && Equipment.ReturnToTruck(this)) return;
 
         if (itemData != null) Debug.Log($"[アイテム] {itemData.ItemName} は落下して壊れました。");
         // 自分が落とした（投げた）物なら、自分の「壊した金額」に数える
@@ -99,6 +112,7 @@ public class Item : MonoBehaviour, IInteractable
     {
         if (itemData == null) return "Item";
         if (itemData.IsBomb) return $"{itemData.ItemName}（時限爆弾）";
+        if (itemData.IsEquipment) return itemData.Label(Charge);
         return $"{itemData.ItemName}  $  {CurrentValue:N0}";
     }
 
@@ -128,7 +142,7 @@ public class Item : MonoBehaviour, IInteractable
 
             // 時限爆弾なら、導火線の残りを持ち物へ引き継ぐ
             BombBox bomb = GetComponent<BombBox>();
-            if (pc.TryAddItem(itemData, bomb != null ? bomb.Remaining : -1f, CurrentValue))
+            if (pc.TryAddItem(itemData, bomb != null ? bomb.Remaining : -1f, CurrentValue, Charge))
             {
                 GameplaySync.NotifyItemPicked(this);
                 Destroy(gameObject);

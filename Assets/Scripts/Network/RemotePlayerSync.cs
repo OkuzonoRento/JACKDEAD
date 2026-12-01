@@ -81,6 +81,11 @@ public class RemotePlayerSync : MonoBehaviour
         public int panelSlot;        // 人体賭博のパネルを使っている台の番号（使っていなければ 0）
         public int panelPart;        // パネルで選んでいる部位（無ければ -1）
         public float panelHold;      // 「賭ける」の押し続け（0〜1）。回している間は 2
+        public int energyLevel;      // エナジードリンクが効いているステージ番号（0 = 飲んでいない）
+        public int charges;          // 持ち物の弾の数（枠ごとに8ビット）
+
+        /// <summary>その枠の弾の数</summary>
+        public int Charge(int slot) => (charges >> (slot * 8)) & 255;
 
         public static PlayerStatus Empty()
         {
@@ -149,6 +154,8 @@ public class RemotePlayerSync : MonoBehaviour
 
     /// <summary>観戦中の相手の席番号（その人のアバターは隠す）。観戦していないときは -1</summary>
     public static long SpectatedClientId = -1;
+    /// <summary>病院の検査台にいる人の席番号（見本の体を映すので、アバターは隠す）。いなければ -1</summary>
+    public static long StationClientId = -1;
 
     /// <summary>観戦先の、本人のカメラと同じ位置・向き・視野角を返す</summary>
     public bool TryGetAvatarView(ulong clientId, out Vector3 position, out Quaternion rotation, out float fov)
@@ -278,6 +285,7 @@ public class RemotePlayerSync : MonoBehaviour
             for (int i = 0; i < InventorySize && i < localPc.Inventory.Length; i++)
             {
                 if (localPc.Inventory[i] != null) status.inventory[i] = localPc.Inventory[i].name;
+                status.charges |= Mathf.Clamp(localPc.GetHeldCharge(i), 0, 255) << (i * 8);
             }
         }
         status.selectedSlot = localPc.SelectedSlotIndex;
@@ -291,6 +299,7 @@ public class RemotePlayerSync : MonoBehaviour
         status.betMultiplier = localPc.BetPriceMultiplier;
         status.heldValue = localPc.GetInventoryValue();
         status.body = localPc.Body.Code;
+        status.energyLevel = localPc.EnergyLevel;
         WorldScreen.WriteStatus(ref status);
         if (localInteraction == null) localInteraction = localPc.GetComponentInChildren<PlayerInteraction>();
         if (localInteraction == null) localInteraction = FindAnyObjectByType<PlayerInteraction>();
@@ -337,6 +346,8 @@ public class RemotePlayerSync : MonoBehaviour
         writer.WriteValueSafe(status.panelSlot);
         writer.WriteValueSafe(status.panelPart);
         writer.WriteValueSafe(status.panelHold);
+        writer.WriteValueSafe(status.energyLevel);
+        writer.WriteValueSafe(status.charges);
     }
 
     private static PlayerStatus ReadStatus(FastBufferReader reader)
@@ -369,6 +380,8 @@ public class RemotePlayerSync : MonoBehaviour
         reader.ReadValueSafe(out status.panelSlot);
         reader.ReadValueSafe(out status.panelPart);
         reader.ReadValueSafe(out status.panelHold);
+        reader.ReadValueSafe(out status.energyLevel);
+        reader.ReadValueSafe(out status.charges);
         return status;
     }
 
@@ -787,7 +800,8 @@ public class RemotePlayerSync : MonoBehaviour
 
             // 倒れて観戦中のプレイヤーは、見えないようにする
             // （自分が観戦している相手のアバターも、カメラが体の中に入るので隠す）
-            bool shouldShow = !GameplaySync.IsDead(avatar.clientId) && (long)avatar.clientId != SpectatedClientId;
+            bool shouldShow = !GameplaySync.IsDead(avatar.clientId) && (long)avatar.clientId != SpectatedClientId
+                && (long)avatar.clientId != StationClientId;
             if (avatar.root.activeSelf != shouldShow) avatar.root.SetActive(shouldShow);
 
             // 観戦用のカメラ位置・向き・視野角を滑らかに追従させる

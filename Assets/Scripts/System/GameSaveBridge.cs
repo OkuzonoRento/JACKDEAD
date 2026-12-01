@@ -68,6 +68,18 @@ public static class GameSaveBridge
         if (mine == null) mine = data.FindPlayerOrAlias(PlayerIdentity.Id, PlayerIdentity.Alias);
         if (mine != null) player.ApplySavedStats(mine.health, mine.sanity, mine.dopamine);
         playerData.Body = mine != null ? mine.body : 0;
+        // 装備：持っていた物は持ち物へ、トラックに積んであった物は、最初のマップを作った後に荷台へ出す
+        playerData.InventoryValues = new int[3];
+        playerData.InventoryCharges = new int[3];
+        for (int i = 0; mine != null && mine.equipment != null && i < mine.equipment.Length && i < playerData.Inventory.Length; i++)
+        {
+            ItemDataAsset item = Equipment.Decode(mine.equipment[i], out int charge);
+            if (item == null) continue;
+            playerData.Inventory[i] = item;
+            playerData.InventoryCharges[i] = charge >= 0 ? charge : item.StartCharge;
+        }
+        playerData.EnergyLevel = mine != null ? mine.energyLevel : 0;
+        map.SetSavedEquipment(data.truckEquipment);
 
         Debug.Log($"[SAVE] スロット{SaveSystem.ActiveSlotIndex}を読み込みました: DAY {data.currentDay} / 所持金 ${data.currentMoney:N0} / 返済済み ${data.totalRepaid:N0}");
     }
@@ -88,6 +100,8 @@ public static class GameSaveBridge
         mine.sanity = player.IsSpectating ? player.ReviveSanity : player.Sanity;
         mine.dopamine = player.Dopamine;
         mine.body = player.Body.Code;
+        mine.equipment = Equipment.FilterNames(InventoryNames(player), player.GetHeldCharge);
+        mine.energyLevel = player.EnergyLevel;
 
         if (net == null || !net.IsOnline || RemotePlayerSync.Instance == null) return;
 
@@ -115,7 +129,18 @@ public static class GameSaveBridge
             entry.sanity = down ? player.ReviveSanity : other.status.sanity;
             entry.dopamine = other.status.dopamine;
             entry.body = other.status.body;
+            // 倒れている人の持ち物は、その場に落ちている（トラックの装備として残る）
+            RemotePlayerSync.PlayerStatus status = other.status;
+            entry.equipment = down ? new string[0] : Equipment.FilterNames(status.inventory, status.Charge);
+            entry.energyLevel = other.status.energyLevel;
         }
+    }
+
+    private static string[] InventoryNames(PlayerController player)
+    {
+        string[] names = new string[player.Inventory.Length];
+        for (int i = 0; i < names.Length; i++) names[i] = player.Inventory[i] != null ? player.Inventory[i].name : "";
+        return names;
     }
 
     /// <summary>ID が重なったときに使う、席番号つきの ID</summary>
@@ -139,6 +164,7 @@ public static class GameSaveBridge
         data.atHospital = map.IsHospital;
         data.totalRepaid = player.PlayerData.TotalRepaidDebt;
         data.remainingDebt = Mathf.Max(0, map.TotalDebt - data.totalRepaid);
+        data.truckEquipment = Equipment.NamesInTruck();
         SavePlayerStats(data, player);
         SaveSystem.SaveCurrentGame();
     }

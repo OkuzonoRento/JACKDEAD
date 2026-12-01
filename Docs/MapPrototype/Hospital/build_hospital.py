@@ -206,6 +206,8 @@ class Ward(Room):
 lights = []   # (位置, 色, 強さ)
 texts = []    # (文字, 位置, 大きさ, 材質)
 monitors = [] # モニターの画面の中心（Blender の m）
+stations = [] # 検査台の中心と半径
+machines = [] # 自販機の窓の中の品物の位置（左から順）
 
 
 def disc(mesh, x, y, z, r, mat, n=8):
@@ -352,44 +354,81 @@ def style_surgery():
     return r
 
 
+def prism_n(mesh, x, y, z0, z1, radius, mat, n=16, bottom=False):
+    """角の多い柱（旅館の部品の prism は6角まで）"""
+    low = [(x + radius * math.cos(2 * math.pi * i / n), y + radius * math.sin(2 * math.pi * i / n), z0) for i in range(n)]
+    high = [(p[0], p[1], z1) for p in low]
+    for i in range(n):
+        j = (i + 1) % n
+        mesh.skin([low[i], low[j], high[j], high[i]], mat)
+    mesh.skin(high, mat)
+    if bottom:
+        mesh.skin(low[::-1], mat)
+
+
+def scan_station(r, x, y):
+    """中央の検査台（丸い台と、真上の機械）。光の輪と光の柱は、Unity で重ねて動かす"""
+    prism_n(r.solid, x, y, 0.0, 0.14, 1.55, "Metal")
+    prism_n(r.solid, x, y, 0.14, 0.24, 1.2, "BlackLacquer")
+    prism_n(r.deco, x, y, 4.35, 4.7, 1.35, "Metal", bottom=True)
+    r.deco.box((x, y, 5.35), (0.3, 0.3, 1.3), "BlackLacquer")
+    stations.append((x, y, 1.2))
+    lights.append(((x, y - 1.4, 3.6), (0.75, 0.9, 0.85), 130))
+
+
+def vending_case(r, y, x=8.75):
+    """壁ぎわの自販機（部屋の中央を向く）。品物・名前と値段・ボタンは Unity で置く"""
+    r.solid.box((x, y, 1.45), (1.1, 1.75, 2.9), "Rust")
+    r.deco.box((x - 0.03, y, 3.0), (1.04, 1.55, 0.22), "Metal")
+    face = x - 0.57
+    r.deco.box((face, y, 1.78), (0.03, 1.36, 1.18), "Stone")
+    for dy in (-0.72, 0.72):
+        r.deco.box((face - 0.05, y + dy, 1.78), (0.1, 0.1, 1.34), "OldGold")
+    for dz in (1.13, 2.43):
+        r.deco.box((face - 0.05, y, dz), (0.1, 1.54, 0.1), "OldGold")
+    r.deco.box((face - 0.01, y, 2.74), (0.05, 1.42, 0.42), "BlackLacquer")
+    r.deco.box((face - 0.2, y, 1.24), (0.34, 0.8, 0.07), "Metal")
+    r.deco.box((face - 0.02, y + 0.38, 0.62), (0.06, 0.55, 0.38), "BlackLacquer")
+    machines.append((face, y, 1.6))
+    lights.append(((x - 1.1, y, 1.9), (0.6, 0.85, 0.9), 22))
+
+
 def style_den():
-    """案C：地下の闇手術室（トラックと同じ鉄と配管）"""
+    """案C：地下の闇手術室（トラックと同じ鉄と配管）。中央に検査台1つ、右の壁に自販機のショップ"""
     r = type("Den", (Ward,), {"ceil_mat": "DenCeiling", "frame_mat": "Rust"})("H", floor="DenFloor", wall="DenWall", seed=23)
-    for x in BEDS:
-        operating_table(r, x - 0.7, 4.2, "Rust", "Metal", "BlackLacquer")
-        monitor(r, x + 1.3, 4.7)
-        surgical_lamp(r, x - 0.7, 4.0, "BlackLacquer", "LampGlow", (1.0, 0.82, 0.55), 210)
-        iv_stand(r, x - 2.0, 5.4)
-        r.barrel(x + 2.2, 7.6)
-    for x in (-3.15, 3.15):
-        hanging_cloth(r, x, 1.8, 7.8, "PaleCloth", z0=0.5, torn=True)
-    cabinet_row(r, 9.35, [-7.8, 7.8], "Rust", "shelf")
-    r.crates(-8.4, 0.2, 12)
-    r.crates(8.3, 1.0, -8, False)
-    r.counter(6.4, -3.6, 90, 4.2, 1.1, "Metal", "Rust")
+    scan_station(r, 0.0, 2.0)
+    monitor(r, 2.75, 2.5)
+    for i in range(7):  # 回復キット・鎮静剤・エナドリ・ラジオ・スタンガン・二連ショットガン・散弾（Unity の並びと同じ順）
+        vending_case(r, 6.4 - i * 2.05)
+    cabinet_row(r, 9.35, [-7.8, -5.4], "Rust", "shelf")
+    r.crates(-8.4, -0.4, 12)
+    r.barrel(-8.5, 6.6)
+    r.barrel(-7.4, 7.9)
+    iv_stand(r, -3.6, 4.4)
     for y in (-2.4, -5.6):
         bench(r, -7.6, y, 90, "Rust")
-    for z, t, m, off in ((4.9, 0.26, "Rust", 9.55), (4.4, 0.16, "Metal", 9.5), (3.95, 0.1, "OldGold", 9.62)):
-        pipe(r, (-off, off), (off, off), z, t, m)
-        pipe(r, (-off, -off), (-off, off), z, t, m)
-        pipe(r, (off, -off), (off, off), z, t, m)
+    for z, th, m, off in ((4.9, 0.26, "Rust", 9.55), (4.4, 0.16, "Metal", 9.5), (3.95, 0.1, "OldGold", 9.62)):
+        pipe(r, (-off, off), (off, off), z, th, m)
+        pipe(r, (-off, -off), (-off, off), z, th, m)
+        pipe(r, (off, -off), (off, off), z, th, m)
     for x in (-8.9, -4.6, 4.6, 8.9):
         r.deco.box((x, 9.6, 2.5), (0.2, 0.2, 5.0), "Rust")
-    for x, y in ((-9.4, -6.8), (9.4, -6.8), (-9.4, 6.4), (9.4, 6.4)):
+    for x, y in ((-9.4, -6.8), (9.4, -8.4), (-9.4, 6.4), (9.4, 8.4)):
         r.deco.box((x, y, 3.2), (0.3, 0.3, 0.5), "RedCloth")
         disc(r.deco, x, y, 2.93, 0.2, "RedGlow")
         lights.append(((x * 0.93, y, 2.9), (1.0, 0.1, 0.04), 75))
-    for x, y in ((-5.0, -5.0), (4.0, -6.0), (0.0, -1.0)):
+    for x, y in ((-5.0, -5.0), (4.0, -6.0), (-5.0, 4.0), (4.6, 4.6)):
         r.deco.box((x, y, 5.1), (0.05, 0.05, 1.8), "BlackLacquer")
         r.deco.prism((x, y, 4.15), 0.34, 0.26, "Rust", n=6, r_top=0.1)
         disc(r.deco, x, y, 4.0, 0.2, "LampGlow")
         lights.append(((x, y, 3.8), (1.0, 0.72, 0.42), 105))
-    r.drag(-2.0, -2.0, 62, 7)
-    r.decay(4, 0, 2)
+    r.drag(-2.0, -4.0, 62, 6)
+    r.decay(3, 0, 1)
     texts.append(("手術", (0.0, 9.35, 3.0), 1.5, "SignGreen"))
+    texts.append(("SHOP", (9.0, 0.25, 3.62), 0.8, "SignRed", -90))
     lights.append(((0, 8.0, 3.0), (0.2, 1.0, 0.55), 45))
+    lights.append(((7.6, 0.25, 4.4), (1.0, 0.25, 0.15), 40))
     return r
-
 
 STYLES = (("A", "旅館の闇医院", style_inn), ("B", "昭和の古い手術室", style_surgery), ("C", "地下の闇手術室", style_den))
 SIGN_COLORS = {"SignRed": (1.0, 0.16, 0.1), "SignGreen": (0.25, 1.0, 0.6)}
@@ -398,10 +437,12 @@ if EXPORT:
     import json
     os.makedirs(os.path.join(out_dir, "fbx"), exist_ok=True)
     rooms = []
-    for key, title, build in STYLES:
+    for key, title, build in STYLES[2:]:  # ゲームで使うのは案Cだけ（A・B は検査台と自販機がない古い案）
         lights.clear()
         texts.clear()
         monitors.clear()
+        stations.clear()
+        machines.clear()
         room = build()
         name = "Hospital_" + key
         root = bpy.data.objects.new(name, room.solid.make(name))
@@ -421,8 +462,10 @@ if EXPORT:
             "name": name, "title": title,
             "lights": [{"x": p[0], "y": p[1], "z": p[2], "r": c[0], "g": c[1], "b": c[2], "power": w} for p, c, w in lights],
             "monitors": [{"x": p[0], "y": p[1], "z": p[2]} for p in monitors],
-            "signs": [{"text": b, "x": p[0], "y": p[1], "z": p[2], "size": s,
-                       "r": SIGN_COLORS[m][0], "g": SIGN_COLORS[m][1], "b": SIGN_COLORS[m][2]} for b, p, s, m in texts],
+            "signs": [{"text": t[0], "x": t[1][0], "y": t[1][1], "z": t[1][2], "size": t[2], "turn": t[4] if len(t) > 4 else 0,
+                       "r": SIGN_COLORS[t[3]][0], "g": SIGN_COLORS[t[3]][1], "b": SIGN_COLORS[t[3]][2]} for t in texts],
+            "stations": [{"x": p[0], "y": p[1], "radius": p[2]} for p in stations],
+            "machines": [{"x": p[0], "y": p[1], "z": p[2]} for p in machines],
         })
         print(f"ROOM {name} lights={len(lights)} monitors={len(monitors)}")
         bpy.data.objects.remove(child)
@@ -466,6 +509,8 @@ for key, _title, build in STYLES:
     lights.clear()
     texts.clear()
     monitors.clear()
+    stations.clear()
+    machines.clear()
     room = build()
     for m in MATS.values():
         m.use_backface_culling = True
@@ -483,7 +528,8 @@ for key, _title, build in STYLES:
         o.location = pos
         scene.collection.objects.link(o)
         made.append(o)
-    for i, (body, pos, size, mat) in enumerate(texts):
+    for i, item in enumerate(texts):
+        body, pos, size, mat = item[:4]
         curve = bpy.data.curves.new(f"T{i}", 'FONT')
         curve.body = body
         curve.font = font
@@ -493,7 +539,7 @@ for key, _title, build in STYLES:
         curve.materials.append(MATS[mat])
         o = bpy.data.objects.new(f"T{i}", curve)
         o.location = pos
-        o.rotation_euler = (math.radians(90), 0, 0)
+        o.rotation_euler = (math.radians(90), 0, math.radians(item[4] if len(item) > 4 else 0))
         scene.collection.objects.link(o)
         made.append(o)
 
