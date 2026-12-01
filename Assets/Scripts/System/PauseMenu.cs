@@ -58,7 +58,8 @@ public class PauseMenu : MonoBehaviour
 
         Gamepad pad = Gamepad.current;
         bool menuKey = (kb != null && kb.escapeKey.wasPressedThisFrame) || (pad != null && pad.startButton.wasPressedThisFrame);
-        if (menuKey && !KeyBindings.Busy) // キーの割り当て直し中は、Esc / Start を取り消しに使うので、メニューは開閉しない
+        // キーの割り当て直し中と、人体賭博のパネルを触っている間は、Esc / Start を取り消しに使うので、メニューは開閉しない
+        if (menuKey && !KeyBindings.Busy && !WorldScreen.BlocksInput)
         {
             SetOpen(!IsOpen);
         }

@@ -85,6 +85,8 @@ public struct SlotAnchors
 /// 当たりの流れ：そろった目を左から順にピンクの枠で囲む（音が上がる）→ 台の上の掲示板に倍率が積み上がる →
 /// リールの上で「+金額」が数え上がる → 黄色く光る窓の枠・大きな文字・星・コイン。
 /// 見た目だけで当たり判定は持たない（床の計測や照準の邪魔をしない）。
+/// 部品（枠・掲示板・文字・光・コインと星のひな形）は、台のプレハブの子「WinEffects」に置いてある
+/// （作り直すときは メニュー JackDead/Game/表示の部品をシーンに作成）。置く位置・大きさ・動きは、台を測ってここで決める。
 /// </summary>
 public class SlotWinEffects : MonoBehaviour
 {
@@ -127,9 +129,18 @@ public class SlotWinEffects : MonoBehaviour
         public Color color;
     }
 
-    private static Mesh coinMesh;
-    private static Material coinMaterial;
-    private static bool coinShaderMissing;
+    [Header("台のプレハブに置いてある部品")]
+    [SerializeField] private Light flashLight;
+    [Tooltip("そろった目を囲む枠（左のリールから順）")]
+    [SerializeField] private MeshRenderer[] framePanels;
+    [SerializeField] private MeshRenderer glowPanel;
+    [SerializeField] private MeshRenderer amountPanel;
+    [SerializeField] private MeshRenderer titlePanel;
+    [SerializeField] private MeshRenderer boardPanel;
+    [Tooltip("コイン1枚のひな形（当たりのたびに、必要な枚数だけ写して飛ばす）")]
+    [SerializeField] private MeshRenderer coinTemplate;
+    [Tooltip("星1つのひな形（同上）")]
+    [SerializeField] private MeshRenderer starTemplate;
 
     private readonly List<Coin> coins = new List<Coin>();
     private readonly List<Star> stars = new List<Star>();
@@ -145,7 +156,6 @@ public class SlotWinEffects : MonoBehaviour
     private int nextShot;
     private float lastCoinSound;
 
-    private Light flashLight;
     private SlotPixelQuad[] frames;
     private SlotPixelQuad glow;
     private SlotPixelQuad amount;
@@ -215,14 +225,11 @@ public class SlotWinEffects : MonoBehaviour
         shotSources = new AudioSource[8];
         for (int i = 0; i < shotSources.Length; i++) shotSources[i] = CreateSource();
 
-        GameObject lightObj = new GameObject("WinLight");
-        lightObj.transform.SetParent(transform, false);
-        lightObj.transform.localPosition = new Vector3(0f, 0.35f, -(anchors.face + 0.55f));
-        flashLight = lightObj.AddComponent<Light>();
-        flashLight.type = LightType.Point;
-        flashLight.shadows = LightShadows.None;
-        flashLight.range = 4.5f;
-        flashLight.enabled = false;
+        if (flashLight != null)
+        {
+            flashLight.transform.localPosition = new Vector3(0f, 0.35f, -(anchors.face + 0.55f));
+            flashLight.enabled = false;
+        }
 
         int count = reels.Length;
         frames = new SlotPixelQuad[count];
@@ -230,16 +237,16 @@ public class SlotWinEffects : MonoBehaviour
         reelFlash = new float[count];
         for (int i = 0; i < count; i++)
         {
-            frames[i] = SlotPixelQuad.Create(transform, "WinFrame");
+            frames[i] = SlotPixelQuad.Wrap(framePanels != null && i < framePanels.Length ? framePanels[i] : null);
             if (frames[i] == null) continue;
             int pixels = Mathf.RoundToInt(24f * anchors.frameWidth / Mathf.Max(0.01f, anchors.frameHeight));
             frames[i].Texture = SlotPixelQuad.Cached($"frame{pixels}", () => SlotPixelArt.Frame(pixels, 24));
             frames[i].Order = 1;
         }
-        glow = SlotPixelQuad.Create(transform, "WindowGlow");
-        amount = SlotPixelQuad.Create(transform, "WinAmount");
-        title = SlotPixelQuad.Create(transform, "WinTitle");
-        led = SlotPixelQuad.Create(transform, "WinBoard");
+        glow = SlotPixelQuad.Wrap(glowPanel);
+        amount = SlotPixelQuad.Wrap(amountPanel);
+        title = SlotPixelQuad.Wrap(titlePanel);
+        led = SlotPixelQuad.Wrap(boardPanel);
         if (glow != null) glow.Order = 0;
         if (amount != null) amount.Order = 5;
         if (title != null) title.Order = 4;
@@ -253,9 +260,17 @@ public class SlotWinEffects : MonoBehaviour
         source.spatialBlend = 1f; // 台の場所から聞こえる
         source.rolloffMode = AudioRolloffMode.Linear;
         source.minDistance = 2f;
-        source.maxDistance = 20f;
+        source.maxDistance = HearDistance;
         source.dopplerLevel = 0f;
         return source;
+    }
+
+    private const float HearDistance = 20f;
+
+    // 耳を失う（直す）と聞こえる距離が縮むので、回し始めるたびに合わせ直す
+    private void ApplyHearing()
+    {
+        foreach (AudioSource source in GetComponents<AudioSource>()) source.maxDistance = HearDistance * PlayerBody.HearingRange;
     }
 
     private void Play(SlotSynth.Sound sound, float semitones = 0f, float volumeScale = 1f)
@@ -272,6 +287,7 @@ public class SlotWinEffects : MonoBehaviour
     /// <summary>ボタンを押したときの「てっててっててん」</summary>
     public void PlayStart()
     {
+        ApplyHearing();
         startSource.clip = SlotWinSounds.Get(SlotSynth.Sound.Start);
         startSource.volume = Volume;
         startSource.Play();
@@ -279,6 +295,7 @@ public class SlotWinEffects : MonoBehaviour
 
     public void StartSpin()
     {
+        ApplyHearing();
         Play(SlotSynth.Sound.Lever);
         loopSource.clip = SlotWinSounds.Get(SlotSynth.Sound.SpinLoop);
         loopSource.pitch = 1f;
@@ -704,6 +721,7 @@ public class SlotWinEffects : MonoBehaviour
                 : tier == SlotWinTier.BigWin ? Orange : Yellow;
         }
 
+        if (flashLight == null) return;
         flashLight.enabled = intensity > 0.01f;
         flashLight.range = tier == SlotWinTier.Jackpot ? 7f : 4.5f;
         flashLight.intensity = intensity;
@@ -719,7 +737,8 @@ public class SlotWinEffects : MonoBehaviour
 
         for (int i = 0; i < count; i++)
         {
-            SlotPixelQuad quad = SlotPixelQuad.Create(transform, "Star");
+            if (starTemplate == null) return;
+            SlotPixelQuad quad = SlotPixelQuad.Wrap(Instantiate(starTemplate, transform));
             if (quad == null) return;
             quad.Texture = SlotPixelQuad.Cached("star", SlotPixelArt.Star);
             quad.Order = 3;
@@ -780,7 +799,7 @@ public class SlotWinEffects : MonoBehaviour
     {
         int count = tier == SlotWinTier.Jackpot ? 100 : tier == SlotWinTier.BigWin ? 40 : 10;
         count = Mathf.RoundToInt(count * settings.coinAmount);
-        if (count <= 0 || !EnsureCoinAssets()) return;
+        if (count <= 0 || coinTemplate == null) return;
 
         float spread = tier == SlotWinTier.Jackpot ? 2.6f : tier == SlotWinTier.BigWin ? 1f : 0.25f; // 出し続ける秒数
         float power = tier == SlotWinTier.Jackpot ? 1.25f : 1f;
@@ -790,21 +809,17 @@ public class SlotWinEffects : MonoBehaviour
 
         for (int i = 0; i < count; i++)
         {
-            GameObject obj = new GameObject("Coin");
-            obj.transform.SetParent(transform, false);
-            obj.transform.position = origin + side * Random.Range(-0.3f, 0.3f);
-            obj.transform.rotation = Random.rotation;
-            obj.transform.localScale = Vector3.one * CoinRadius;
-            obj.AddComponent<MeshFilter>().sharedMesh = coinMesh;
-
-            MeshRenderer meshRenderer = obj.AddComponent<MeshRenderer>();
-            meshRenderer.sharedMaterial = coinMaterial;
-            meshRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            meshRenderer.enabled = false;
+            MeshRenderer body = Instantiate(coinTemplate, transform);
+            Transform obj = body.transform;
+            obj.position = origin + side * Random.Range(-0.3f, 0.3f);
+            obj.rotation = Random.rotation;
+            obj.localScale = Vector3.one * CoinRadius;
+            body.enabled = false; // 飛び出す順番が来てから見せる
+            body.gameObject.SetActive(true);
 
             coins.Add(new Coin
             {
-                body = obj.transform,
+                body = obj,
                 velocity = (front * Random.Range(0.35f, 1.3f) + side * Random.Range(-0.9f, 0.9f) + Vector3.up * Random.Range(0.8f, 2.6f)) * power,
                 spinAxis = Random.onUnitSphere,
                 spinSpeed = Random.Range(360f, 1080f),
@@ -869,63 +884,5 @@ public class SlotWinEffects : MonoBehaviour
             coin.body.Rotate(coin.spinAxis, coin.spinSpeed * dt, Space.World);
             coin.body.localScale = Vector3.one * (CoinRadius * Mathf.Clamp01((coin.life - coin.age) / 0.35f));
         }
-    }
-
-    private static bool EnsureCoinAssets()
-    {
-        if (coinMesh != null && coinMaterial != null) return true;
-        if (coinShaderMissing) return false;
-
-        Shader shader = Resources.Load<Shader>("Shaders/SlotCoin");
-        if (shader == null || !shader.isSupported)
-        {
-            coinShaderMissing = true;
-            Debug.LogWarning("[スロット] コインのシェーダー（Resources/Shaders/SlotCoin）が使えません。");
-            return false;
-        }
-
-        coinMaterial = new Material(shader) { name = "SlotCoin" };
-        coinMesh = BuildCoinMesh(8, 0.16f);
-        return true;
-    }
-
-    /// <summary>半径 1 の薄い円柱（コイン）</summary>
-    private static Mesh BuildCoinMesh(int segments, float halfThickness)
-    {
-        List<Vector3> vertices = new List<Vector3>();
-        List<Vector3> normals = new List<Vector3>();
-        List<int> triangles = new List<int>();
-
-        for (int i = 0; i < segments; i++)
-        {
-            float a0 = Mathf.PI * 2f * i / segments;
-            float a1 = Mathf.PI * 2f * (i + 1) / segments;
-            Vector3 p0 = new Vector3(Mathf.Cos(a0), 0f, Mathf.Sin(a0));
-            Vector3 p1 = new Vector3(Mathf.Cos(a1), 0f, Mathf.Sin(a1));
-            Vector3 up = Vector3.up * halfThickness;
-
-            // 上の面・下の面
-            AddTriangle(vertices, normals, triangles, up, p1 + up, p0 + up, Vector3.up, Vector3.up, Vector3.up);
-            AddTriangle(vertices, normals, triangles, -up, p0 - up, p1 - up, Vector3.down, Vector3.down, Vector3.down);
-            // 側面
-            AddTriangle(vertices, normals, triangles, p0 - up, p0 + up, p1 + up, p0, p0, p1);
-            AddTriangle(vertices, normals, triangles, p0 - up, p1 + up, p1 - up, p0, p1, p1);
-        }
-
-        Mesh mesh = new Mesh { name = "SlotCoin" };
-        mesh.SetVertices(vertices);
-        mesh.SetNormals(normals);
-        mesh.SetTriangles(triangles, 0);
-        mesh.RecalculateBounds();
-        return mesh;
-    }
-
-    private static void AddTriangle(List<Vector3> vertices, List<Vector3> normals, List<int> triangles,
-        Vector3 a, Vector3 b, Vector3 c, Vector3 na, Vector3 nb, Vector3 nc)
-    {
-        int start = vertices.Count;
-        vertices.Add(a); vertices.Add(b); vertices.Add(c);
-        normals.Add(na); normals.Add(nb); normals.Add(nc);
-        triangles.Add(start); triangles.Add(start + 1); triangles.Add(start + 2);
     }
 }

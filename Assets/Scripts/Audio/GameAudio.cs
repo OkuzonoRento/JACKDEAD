@@ -95,6 +95,8 @@ public class GameAudio : MonoBehaviour
         GameAudio audio = Instance;
         if (audio == null) return;
 
+        range *= PlayerBody.HearingRange; // 耳を失う（直す）と、聞こえる距離が縮む
+
         // 遠くて聞こえない音は、鳴らさない（数に限りのある再生口を取らない）
         Camera ear = Camera.main;
         if (ear != null && (ear.transform.position - position).sqrMagnitude > range * range) return;

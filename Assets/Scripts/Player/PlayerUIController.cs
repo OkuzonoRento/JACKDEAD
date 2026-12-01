@@ -17,8 +17,6 @@ public class PlayerUIController : MonoBehaviour
 
     [Header("所持金UI")]
     [SerializeField] private TextMeshProUGUI moneyText;
-    [Tooltip("この金額以上になったら『K』単位（例: $ 1.5 K）に省略表示する")]
-    [SerializeField] private int kUnitThreshold = 1000;
 
     [Header("所持金アニメーション設定")]
     [Tooltip("金額が変化しきるまでの時間（秒）")]
@@ -36,6 +34,7 @@ public class PlayerUIController : MonoBehaviour
         public RectTransform slotRectTransform; // スロット自体のRectTransform（サイズ変更用）
         public Image slotBackgroundImage;       // スロット自体の背景（選択中でSpriteを変更）
         public Image itemIconImage;             // アイテムのアイコンを表示するImage
+        public GameObject disabledMark;         // 腕を失って使えない枠に出す印（暗い面と×）
     }
 
     [Header("インベントリ スロットUI (3つ分)")]
@@ -48,13 +47,9 @@ public class PlayerUIController : MonoBehaviour
     [SerializeField] private float selectedScale = 1.2f;  // 選択中のサイズ倍率
     [SerializeField] private float scaleLerpSpeed = 15f;  // サイズ変更のスムーズさ
 
-    [Header("選択中アイテム名・重量（未設定なら自動で作る）")]
+    [Header("選択中アイテム名・重量（シーンの PlayerStatusUI の子）")]
     [SerializeField] private TextMeshProUGUI selectedNameText;
     [SerializeField] private TextMeshProUGUI weightText;
-    [Tooltip("自動で作った名前テキストの位置の調整（スロット列の中央の上端からの距離。キャンバス単位）")]
-    [SerializeField] private Vector2 nameOffset = new Vector2(0f, 90f);
-    [Tooltip("自動で作った重量テキストの位置の調整（一番右のスロットの右端からの距離。キャンバス単位）")]
-    [SerializeField] private Vector2 weightOffset = new Vector2(120f, 0f);
 
     private int targetMoney = 0;
     private float currentDisplayedMoney = 0f;
@@ -101,6 +96,10 @@ public class PlayerUIController : MonoBehaviour
             UpdateInventoryUI();
         }
 
+        bool watchingScreen = hasSpectated && WorldScreen.IsChoosing(spectated);
+        HideBottomHud(WorldScreen.IsOpen || watchingScreen);
+        HideStatusHud(WorldScreen.CoversStatusHud || (watchingScreen && spectated.panelSlot >= HospitalMonitor.FirstSyncId));
+
         // スタミナの更新 (PlayerMovementから取得)
         if (staminaSlider != null && playerMovement != null)
         {
@@ -111,6 +110,34 @@ public class PlayerUIController : MonoBehaviour
 
     private bool hasSpectated;
     private RemotePlayerSync.PlayerStatus spectated;
+
+    private bool bottomHidden;
+    private bool statusHidden;
+
+    // 病院のモニターは横に広いので、左上の体力・正気度・ドーパミンと、右上の所持金も隠す
+    private void HideStatusHud(bool hide)
+    {
+        if (hide == statusHidden) return;
+        statusHidden = hide;
+
+        if (healthSlider != null) healthSlider.gameObject.SetActive(!hide);
+        if (sanitySlider != null) sanitySlider.gameObject.SetActive(!hide);
+        if (dopamineSlider != null) dopamineSlider.gameObject.SetActive(!hide);
+        if (moneyText != null) moneyText.gameObject.SetActive(!hide);
+    }
+
+    // 人体賭博のパネルに寄っている間は、画面の下の表示（持ち物・スタミナ）が画面に被るので、隠す
+    private void HideBottomHud(bool hide)
+    {
+        if (hide == bottomHidden) return;
+        bottomHidden = hide;
+
+        if (inventorySlots.Length > 0 && inventorySlots[0].slotRectTransform != null)
+            inventorySlots[0].slotRectTransform.parent.gameObject.SetActive(!hide);
+        if (staminaSlider != null) staminaSlider.gameObject.SetActive(!hide);
+        if (selectedNameText != null) selectedNameText.gameObject.SetActive(!hide);
+        if (weightText != null) weightText.gameObject.SetActive(!hide);
+    }
 
     private bool TryGetSpectatedStatus(out RemotePlayerSync.PlayerStatus status)
     {
@@ -189,36 +216,39 @@ public class PlayerUIController : MonoBehaviour
         moneyAnimCoroutine = null;
     }
 
-    private string FormatMoney(int amount)
+    private const int KUnitFrom = 1000000;   // この金額からは K 単位
+    private const int MUnitFrom = 100000000; // K 単位では長くなりすぎるので、この金額からは M 単位
+
+    /// <summary>
+    /// 金額の表示。所持金とトラックの掲示板で同じ形を使う。
+    /// 100万未満は $500、100万以上は $1234K、1億以上は $123.4M（10億以上は $1888M）の形。端数は切り捨て
+    /// </summary>
+    public static string FormatMoney(int amount)
     {
-        int absAmount = Mathf.Abs(amount);
-        string sign = amount < 0 ? "-" : "";
+        long abs = System.Math.Abs((long)amount);
+        string head = amount < 0 ? "-$" : "$";
 
-        // 100万以上は M 単位 (例: $ 1.2 M)
-        if (absAmount >= 1000000)
-        {
-            float mValue = Mathf.Floor(absAmount / 100000f) / 10f;
-            return $"{sign}$ {mValue:0.#} M";
-        }
+        if (abs < KUnitFrom) return $"{head}{abs}";
+        if (abs < MUnitFrom) return $"{head}{abs / 1000}K";
 
-        // 指定しきい値（例: 1000 または 10000）以上は K 単位 (例: $ 1.5 K)
-        if (absAmount >= kUnitThreshold && kUnitThreshold >= 1000)
-        {
-            float kValue = Mathf.Floor(absAmount / 100f) / 10f;
-            return $"{sign}$ {kValue:0.#} K";
-        }
-
-        // それ未満はそのまま表示 (例: $ 500)
-        return $"{sign}$ {absAmount}";
+        long tenths = abs / 100000;
+        // 10億以上は、小数まで出すと掲示板の幅をはみ出すので整数にする
+        if (tenths >= 10000 || tenths % 10 == 0) return $"{head}{tenths / 10}M";
+        return $"{head}{tenths / 10}.{tenths % 10}M";
     }
 
     private void UpdateInventoryUI()
     {
         int selectedIndex = hasSpectated ? spectated.selectedSlot : playerController.SelectedSlotIndex;
 
+        int usable = PlayerBody.UsableSlotsFor(PlayerBody.ViewedCode);
+
         for (int i = 0; i < inventorySlots.Length; i++)
         {
             bool isSelected = (i == selectedIndex);
+
+            GameObject mark = inventorySlots[i].disabledMark;
+            if (mark != null && mark.activeSelf != (i >= usable)) mark.SetActive(i >= usable);
 
             // A. スロットの選択状態に応じた背景Spriteの切り替え
             if (inventorySlots[i].slotBackgroundImage != null)
@@ -278,8 +308,6 @@ public class PlayerUIController : MonoBehaviour
 
     private void UpdateNameAndWeight(int selectedIndex)
     {
-        EnsureNameAndWeightTexts();
-
         if (selectedNameText != null)
         {
             ItemDataAsset sel = GetSlotItem(selectedIndex);
@@ -296,63 +324,5 @@ public class PlayerUIController : MonoBehaviour
             }
             weightText.text = total.ToString("0.#") + " kg";
         }
-    }
-    // 未設定の場合は、キャンバス直下に名前と重量を自動で作る。
-    // 位置は、インスペクターのオフセットで調整できる（名前＝スロット列の中央の上端から、重量＝最後のスロットの右端から）。
-    // 自分で用意したテキストを割り当てた場合は、位置には触らない
-    private bool autoName, autoWeight;
-
-    private void EnsureNameAndWeightTexts()
-    {
-        if (inventorySlots.Length == 0) return;
-        RectTransform first = inventorySlots[0].slotRectTransform;
-        RectTransform last = inventorySlots[inventorySlots.Length - 1].slotRectTransform;
-        if (first == null || last == null) return;
-        Canvas canvas = first.GetComponentInParent<Canvas>();
-        if (canvas == null) return;
-        Transform root = canvas.rootCanvas.transform;
-
-        if (selectedNameText == null) { selectedNameText = CreateHudText("SelectedItemName", root, true); autoName = true; }
-        if (weightText == null) { weightText = CreateHudText("InventoryWeight", root, false); autoWeight = true; }
-        if (!autoName && !autoWeight) return;
-
-        // スロットの拡大縮小（選択演出）で動かないよう、枠の中心（ピボット）と通常サイズの大きさから位置を決める
-        Transform slotParent = first.parent != null ? first.parent : first;
-        float pScale = slotParent.lossyScale.y;
-        float baseH = first.rect.height * normalScale * pScale;
-        float baseW = last.rect.width * normalScale * pScale;
-        float scale = root.lossyScale.y;
-        Vector3 fp = first.position;
-        Vector3 lp = last.position;
-        if (autoName)
-        {
-            Vector3 mid = (fp + lp) * 0.5f;
-            float topY = Mathf.Max(fp.y, lp.y) + baseH * 0.5f;
-            selectedNameText.rectTransform.position = new Vector3(mid.x + nameOffset.x * scale, topY + nameOffset.y * scale, mid.z);
-        }
-        if (autoWeight)
-        {
-            weightText.rectTransform.position = new Vector3(lp.x + baseW * 0.5f + weightOffset.x * scale, lp.y + weightOffset.y * scale, lp.z);
-        }
-    }
-
-    private static TextMeshProUGUI CreateHudText(string objName, Transform parent, bool nameLabel)
-    {
-        GameObject go = new GameObject(objName, typeof(RectTransform));
-        go.transform.SetParent(parent, false);
-        RectTransform rt = (RectTransform)go.transform;
-        rt.anchorMin = rt.anchorMax = new Vector2(0.5f, 0.5f);
-        rt.pivot = new Vector2(0.5f, 0.5f);
-        rt.sizeDelta = nameLabel ? new Vector2(700f, 44f) : new Vector2(240f, 44f);
-
-        TextMeshProUGUI t = go.AddComponent<TextMeshProUGUI>();
-        t.raycastTarget = false;
-        t.fontSize = nameLabel ? 30f : 32f;
-        t.alignment = TextAlignmentOptions.Center;
-        t.color = Color.white;
-        t.textWrappingMode = TextWrappingModes.NoWrap;
-        t.outlineWidth = 0.25f;
-        t.outlineColor = new Color32(0, 0, 0, 255);
-        return t;
     }
 }

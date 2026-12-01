@@ -93,11 +93,11 @@ public class PVDirector : IDisposable
         foreach (TMPro.TMP_Text text in Object.FindObjectsByType<TMPro.TMP_Text>(FindObjectsInactive.Include, FindObjectsSortMode.InstanceID))
         {
             if (truck == null || !text.transform.IsChildOf(truck)) continue;
-            // ゲームと同じ形（DisplayTextManager の「$000000」）で入れる。桁が増えても折り返さない
+            // ゲームと同じ形（PlayerUIController.FormatMoney）で入れる。桁が増えても折り返さない
             text.textWrappingMode = TMPro.TextWrappingModes.NoWrap;
-            if (text.name == "QuotaText") { text.text = $"${generator.CurrentMapQuota:D6}"; quotaBoard = text.transform; }
-            else if (text.name == "IncomeText") text.text = $"${0:D6}";
-            else if (text.name == "RemainingText") { text.text = $"${generator.TotalDebt:D6}"; text.fontSize *= 0.8f; }
+            if (text.name == "QuotaText") { text.text = PlayerUIController.FormatMoney(generator.CurrentMapQuota); quotaBoard = text.transform; }
+            else if (text.name == "IncomeText") text.text = PlayerUIController.FormatMoney(0);
+            else if (text.name == "RemainingText") { text.text = PlayerUIController.FormatMoney(generator.TotalDebt); text.fontSize *= 0.8f; }
             else if (text.name == "MapLevel") text.text = MapLevel.ToString();
             found.Add(text.name + " pos=" + text.transform.position + " fwd=" + text.transform.forward);
         }

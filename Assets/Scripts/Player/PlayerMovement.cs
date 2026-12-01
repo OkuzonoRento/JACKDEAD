@@ -44,6 +44,8 @@ public class PlayerMovement : MonoBehaviour
     [SerializeField] private float sprintFOV = 75f;
     [SerializeField] private float lockedFOV = 42f;
     [SerializeField] private float fovChangeSpeed = 8f;
+    [SerializeField, Range(0.01f, 0.3f), Tooltip("カメラがこれより近くを映さない距離（m）。大きいと、壁ぎわや転がっている間に、壁の向こうが透けて見える")]
+    private float cameraNearClip = 0.05f;
 
     [Header("懐中電灯")]
     [Tooltip("未設定なら、カメラの子にあるライトを使う")]
@@ -133,6 +135,7 @@ public class PlayerMovement : MonoBehaviour
         isSpectating = spectating;
         if (spectating)
         {
+            SnapPanelView();
             moveInput = Vector2.zero;
             lookInput = Vector2.zero;
             IsCrouching = false;
@@ -159,11 +162,13 @@ public class PlayerMovement : MonoBehaviour
         if (controller != null)
         {
             controller.height = standingHeight;
+            if (GetComponent<CharacterSeparation>() == null) gameObject.AddComponent<CharacterSeparation>();
         }
 
         if (targetCamera != null)
         {
             normalFOV = targetCamera.fieldOfView;
+            targetCamera.nearClipPlane = cameraNearClip;
         }
     }
 
@@ -202,6 +207,83 @@ public class PlayerMovement : MonoBehaviour
     {
         Cursor.lockState = CursorLockMode.Locked;
         Cursor.visible = false;
+    }
+
+    // ───────── 画面（人体賭博のパネル）に寄って見る ─────────
+
+    private bool panelView;
+    private float panelReturn;           // 視点を体へ戻している残り時間
+    private const float PanelReturnSeconds = 0.25f;
+    private Vector3 panelCamPos, panelFromPos, panelReturnFrom, panelSavedLocalPos;
+    private Quaternion panelCamRot, panelFromRot;
+    private float panelFov, panelFromFov, panelDuration, panelElapsed;
+
+    /// <summary>画面に寄って見ている（戻している途中も含む）</summary>
+    public bool IsPanelView => panelView || panelReturn > 0f;
+
+    /// <summary>移動と視点を止めて、カメラをこの位置・向きへ寄せる</summary>
+    public void BeginPanelView(Vector3 cameraPosition, Quaternion cameraRotation, float fov, float duration)
+    {
+        if (cameraTransform == null) return;
+        panelView = true;
+        panelReturn = 0f;
+        moveInput = Vector2.zero;
+        lookInput = Vector2.zero;
+
+        panelSavedLocalPos = cameraTransform.localPosition;
+        panelFromPos = cameraTransform.position;
+        panelFromRot = cameraTransform.rotation;
+        panelFromFov = targetCamera != null ? targetCamera.fieldOfView : normalFOV;
+        panelCamPos = cameraPosition;
+        panelCamRot = cameraRotation;
+        panelFov = fov;
+        panelDuration = Mathf.Max(0.05f, duration);
+        panelElapsed = 0f;
+    }
+
+    /// <summary>寄るのをやめる。向きはそのまま（画面の方を向いたまま）、位置だけを体へ戻す</summary>
+    public void EndPanelView()
+    {
+        if (!panelView || cameraTransform == null) return;
+        panelView = false;
+
+        Vector3 position = cameraTransform.position;
+        Vector3 angles = cameraTransform.eulerAngles;
+        transform.rotation = Quaternion.Euler(0f, angles.y, 0f);
+        ResetLook(Mathf.DeltaAngle(0f, angles.x));
+        cameraTransform.localRotation = Quaternion.Euler(cameraPitch, 0f, 0f);
+        cameraTransform.position = position;
+
+        panelReturnFrom = cameraTransform.localPosition;
+        panelReturn = PanelReturnSeconds;
+        wasAirborne = false;
+    }
+
+    /// <summary>転がる・倒れるときは、戻す動きを待たずに、カメラを体の位置へ戻す</summary>
+    private void SnapPanelView()
+    {
+        EndPanelView();
+        if (panelReturn <= 0f) return;
+        panelReturn = 0f;
+        cameraTransform.localPosition = panelSavedLocalPos;
+    }
+
+    private void UpdatePanelView()
+    {
+        panelElapsed += Time.deltaTime;
+        float t = Mathf.SmoothStep(0f, 1f, panelElapsed / panelDuration);
+        cameraTransform.SetPositionAndRotation(Vector3.Lerp(panelFromPos, panelCamPos, t), Quaternion.Slerp(panelFromRot, panelCamRot, t));
+        if (targetCamera != null) targetCamera.fieldOfView = Mathf.Lerp(panelFromFov, panelFov, t);
+
+        currentStamina = Mathf.Clamp(currentStamina + idleRecoveryRate * Time.deltaTime, 0f, maxStamina);
+        if (isExhausted && currentStamina >= staminaThresholdToResume) isExhausted = false;
+    }
+
+    private void UpdatePanelReturn()
+    {
+        panelReturn = Mathf.Max(0f, panelReturn - Time.deltaTime);
+        float t = Mathf.SmoothStep(0f, 1f, 1f - panelReturn / PanelReturnSeconds);
+        cameraTransform.localPosition = Vector3.Lerp(panelReturnFrom, panelSavedLocalPos, t);
     }
 
     /// <summary>
@@ -317,6 +399,7 @@ public class PlayerMovement : MonoBehaviour
 
     public void SetTumbling(bool tumbling)
     {
+        if (tumbling) SnapPanelView();
         isTumbling = tumbling;
         if (tumbling)
         {
@@ -471,6 +554,13 @@ public class PlayerMovement : MonoBehaviour
 
         if (PauseMenu.IsOpen || isSpectating || isTumbling) return;
 
+        if (panelView)
+        {
+            UpdatePanelView();
+            return;
+        }
+        if (panelReturn > 0f) UpdatePanelReturn();
+
         isGrounded = controller.isGrounded;
         if (isGrounded && velocity.y < 0)
         {
@@ -561,6 +651,8 @@ public class PlayerMovement : MonoBehaviour
             float weightMultiplier = 1.0f + (totalWeight * 0.1f);
             // 正気度が低いと、さらに消費が増える
             if (playerController != null) weightMultiplier *= playerController.StaminaDrainMultiplier;
+            // 脚を失う（直す）と、走るのに多くのスタミナがいる
+            if (playerController != null) weightMultiplier *= playerController.Body.StaminaDrainScale;
 
             currentStamina -= staminaDrainRate * weightMultiplier * Time.deltaTime;
 
@@ -588,13 +680,17 @@ public class PlayerMovement : MonoBehaviour
         float currentSpeed = walkSpeed;
         if (isSprinting) currentSpeed = sprintSpeed;
         else if (isCrouching) currentSpeed = crouchSpeed;
+        PlayerBody body = playerController != null ? playerController.Body : null;
+        if (body != null) currentSpeed *= body.SpeedScale;
 
         // 足音：敵が聞き取るのは走る音だけ（歩きとしゃがみ歩きは無音。大きさは EnemyNoise で決める）
         footstepTimer -= Time.deltaTime;
         if (footstepTimer <= 0f && isMoving && isGrounded)
         {
             footstepTimer = 0.35f;
-            EnemyNoise.Emit(transform.position, isSprinting ? EnemyNoise.Sprint : (isCrouching ? EnemyNoise.Crouch : EnemyNoise.Walk));
+            float loudness = isSprinting ? EnemyNoise.Sprint : (isCrouching ? EnemyNoise.Crouch : EnemyNoise.Walk);
+            if (body != null) loudness = body.StepNoise(body.Code, loudness, !isSprinting && !isCrouching);
+            EnemyNoise.Emit(transform.position, loudness);
         }
 
         float targetControllerHeight = isCrouching ? crouchingHeight : standingHeight;
@@ -620,12 +716,16 @@ public class PlayerMovement : MonoBehaviour
         Vector3 before = transform.position;
         controller.Move(moveDir * currentSpeed * Time.deltaTime);
         UpdateStepSound(transform.position - before, isGrounded && isMoving, isSprinting, isCrouching);
+        Vector3 walked = transform.position - before;
+        walked.y = 0f;
+        StageRecords.AddMovement(walked.magnitude, isSprinting && isMoving);
 
         if (jumpAction != null && jumpAction.triggered && isGrounded && !isCrouching)
         {
             velocity.y = Mathf.Sqrt(jumpHeight * -2f * gravity);
             GameplaySync.NotifyNoise(transform.position, EnemyNoise.Jump); // 踏み切る音（敵に聞こえる）
             GameAudio.Play(GameSound.Jump, 0.6f);
+            StageRecords.AddJump();
         }
 
         velocity.y += gravity * Time.deltaTime;

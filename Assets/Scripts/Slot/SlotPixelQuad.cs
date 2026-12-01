@@ -4,9 +4,6 @@ using UnityEngine;
 /// <summary>台の前に出すドット絵の板。大きさは m で指定する</summary>
 public class SlotPixelQuad
 {
-    private static Mesh quadMesh;
-    private static Shader shader;
-    private static bool shaderMissing;
     private static readonly Dictionary<string, Texture2D> textures = new Dictionary<string, Texture2D>();
 
     public readonly Transform transform;
@@ -18,23 +15,28 @@ public class SlotPixelQuad
         this.material = material;
     }
 
-    /// <summary>シェーダーが使えないときは null</summary>
-    public static SlotPixelQuad Create(Transform parent, string name)
+    private static bool shaderWarned;
+
+    /// <summary>
+    /// 台に置いてある板を使えるようにする（材質はこの1枚だけの複製にして、最初は隠す）。
+    /// 板が無い・シェーダーが使えないときは null
+    /// </summary>
+    public static SlotPixelQuad Wrap(MeshRenderer renderer)
     {
-        if (!EnsureShared()) return null;
+        if (renderer == null) return null;
 
-        GameObject obj = new GameObject(name);
-        obj.transform.SetParent(parent, false);
-        obj.AddComponent<MeshFilter>().sharedMesh = quadMesh;
+        Shader shader = renderer.sharedMaterial != null ? renderer.sharedMaterial.shader : null;
+        if (shader == null || !shader.isSupported)
+        {
+            if (!shaderWarned) Debug.LogWarning("[スロット] 演出のシェーダー（Resources/Shaders/SlotPixel）が使えません。");
+            shaderWarned = true;
+            return null;
+        }
 
-        MeshRenderer renderer = obj.AddComponent<MeshRenderer>();
-        Material material = new Material(shader);
+        Material material = new Material(renderer.sharedMaterial); // 再生していないとき（PV の撮影）にも使える形で複製する
         renderer.sharedMaterial = material;
-        renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-        renderer.receiveShadows = false;
-
-        obj.SetActive(false);
-        return new SlotPixelQuad(obj.transform, material);
+        renderer.gameObject.SetActive(false);
+        return new SlotPixelQuad(renderer.transform, material);
     }
 
     public bool Visible
@@ -104,34 +106,5 @@ public class SlotPixelQuad
         texture.SetPixels32(pixels);
         texture.Apply(false);
         return texture;
-    }
-
-    private static bool EnsureShared()
-    {
-        if (shaderMissing) return false;
-        if (shader == null)
-        {
-            shader = Resources.Load<Shader>("Shaders/SlotPixel");
-            if (shader == null || !shader.isSupported)
-            {
-                shaderMissing = true;
-                Debug.LogWarning("[スロット] 演出のシェーダー（Resources/Shaders/SlotPixel）が使えません。");
-                return false;
-            }
-        }
-
-        if (quadMesh == null)
-        {
-            quadMesh = new Mesh { name = "SlotPixelQuad" };
-            quadMesh.vertices = new[]
-            {
-                new Vector3(-0.5f, -0.5f, 0f), new Vector3(-0.5f, 0.5f, 0f),
-                new Vector3(0.5f, 0.5f, 0f), new Vector3(0.5f, -0.5f, 0f)
-            };
-            quadMesh.uv = new[] { new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(1f, 0f) };
-            quadMesh.triangles = new[] { 0, 1, 2, 0, 2, 3 };
-            quadMesh.RecalculateBounds();
-        }
-        return true;
     }
 }

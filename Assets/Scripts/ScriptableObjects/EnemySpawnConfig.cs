@@ -39,24 +39,24 @@ public class EnemySpawnConfig : ScriptableObject
         new Tier { name = "Tier 3", countsByLevel = new[] { 1, 1, 1, 1, 1, 2, 2, 2, 2, 2 } },
     };
 
-    [Header("出現位置")]
-    [Min(0), Tooltip("バスの部屋から、これ以上（部屋数）離れた部屋にだけ出す")]
-    public int minRoomDistanceFromBus = 2;
-
-    /// <summary>このレベルで出す敵のプレハブ一覧（共有シードの乱数で選ぶので、マルチでも全員同じになる）</summary>
-    public List<GameObject> RollSpawnList(int level)
+    /// <summary>
+    /// このレベルで出す敵の一覧（プレハブと、何番目のティアか）。共有シードの乱数で選ぶので、マルチでも全員同じになる。
+    /// 出る場所は、トラックから一番遠い部屋から順（MapGenerator）
+    /// </summary>
+    public List<(GameObject prefab, int tier)> RollSpawnList(int level)
     {
-        List<GameObject> result = new List<GameObject>();
+        var result = new List<(GameObject prefab, int tier)>();
         if (tiers == null) return result;
 
-        foreach (Tier tier in tiers)
+        for (int t = 0; t < tiers.Length; t++)
         {
+            Tier tier = tiers[t];
             if (tier == null || tier.prefabs == null) continue;
             List<GameObject> valid = tier.prefabs.FindAll(p => p != null);
             if (valid.Count == 0) continue;
 
             int count = tier.GetCount(level);
-            for (int i = 0; i < count; i++) result.Add(valid[Random.Range(0, valid.Count)]);
+            for (int i = 0; i < count; i++) result.Add((valid[Random.Range(0, valid.Count)], t + 1));
         }
         return result;
     }

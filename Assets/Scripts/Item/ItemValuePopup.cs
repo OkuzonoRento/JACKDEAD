@@ -3,31 +3,36 @@ using UnityEngine;
 
 /// <summary>
 /// 金額が減ったことを、その場に「-$123」と浮かべて見せる。少し上へ昇りながら消える。
+/// 部品はゲームシーンの「WorldEffects/ValuePopups」に置いてあり（文字の大きさと色はそこで直せる）、
+/// 使っていない物を借りて表示する。全部使っているときは、いちばん古い物を使い回す。
 /// </summary>
 public class ItemValuePopup : MonoBehaviour
 {
     private const float Duration = 1.2f;
     private const float RiseHeight = 0.6f;
     private const float StartHeight = 0.35f;
-    private const float FontSize = 3f;
 
-    private TextMeshPro label;
+    public TextMeshPro label;
+
     private Vector3 origin;
     private float elapsed;
 
     public static void Spawn(Vector3 position, int loss)
     {
-        GameObject obj = new GameObject("ItemValuePopup");
-        obj.transform.position = position + Vector3.up * StartHeight;
+        ItemValuePopup popup = null;
+        foreach (ItemValuePopup candidate in FindObjectsByType<ItemValuePopup>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+        {
+            if (!candidate.gameObject.activeSelf) { popup = candidate; break; }
+            if (popup == null || candidate.elapsed > popup.elapsed) popup = candidate;
+        }
+        if (popup == null || popup.label == null) return;
 
-        ItemValuePopup popup = obj.AddComponent<ItemValuePopup>();
-        popup.origin = obj.transform.position;
-        popup.label = obj.AddComponent<TextMeshPro>();
-        popup.label.alignment = TextAlignmentOptions.Center;
-        popup.label.fontSize = FontSize;
-        popup.label.color = new Color(1f, 0.25f, 0.2f, 1f);
+        popup.origin = position + Vector3.up * StartHeight;
+        popup.elapsed = 0f;
+        popup.transform.position = popup.origin;
         popup.label.text = $"-${loss:N0}";
-        popup.label.rectTransform.sizeDelta = new Vector2(4f, 1f);
+        popup.SetAlpha(1f);
+        popup.gameObject.SetActive(true);
     }
 
     private void LateUpdate()
@@ -39,10 +44,15 @@ public class ItemValuePopup : MonoBehaviour
         Camera cam = Camera.main;
         if (cam != null) transform.rotation = cam.transform.rotation;
 
-        Color c = label.color;
-        c.a = 1f - t * t;
-        label.color = c;
+        SetAlpha(1f - t * t);
 
-        if (t >= 1f) Destroy(gameObject);
+        if (t >= 1f) gameObject.SetActive(false);
+    }
+
+    private void SetAlpha(float alpha)
+    {
+        Color c = label.color;
+        c.a = alpha;
+        label.color = c;
     }
 }

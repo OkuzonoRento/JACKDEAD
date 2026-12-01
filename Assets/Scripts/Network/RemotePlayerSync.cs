@@ -20,8 +20,6 @@ public class RemotePlayerSync : MonoBehaviour
     private const float SendInterval = 1f / 20f;     // 位置・視点。止まっていても、毎回送る
     private const float SmoothingSpeed = 15f;
     private const float AvatarHeight = 2f;
-    private const float LabelHeightOffset = 1.4f;
-    private const float LabelFontSize = 3f;
     private const float LabelShowDistance = 20f;   // この距離より近いとき、名前を表示する
     private const float LabelHideDistance = 22f;   // この距離より遠いと、名前を隠す（境目でちらつかないよう、少し差をつける）
     private const float StaleTimeoutSeconds = 5f;
@@ -34,6 +32,7 @@ public class RemotePlayerSync : MonoBehaviour
     private class RemoteAvatar
     {
         public ulong clientId;
+        public RemoteAvatarView view; // シーンに置いてある姿（借りている物）
         public GameObject root;
         public TextMeshPro label;
         public Vector3 targetFeetPos;
@@ -76,11 +75,16 @@ public class RemotePlayerSync : MonoBehaviour
         public float hold;           // 長押しの進み具合（0〜1。押していなければ -1）
         public Vector3 promptPos;    // 説明文を出す場所（ワールド）
         public Vector3 holdPos;      // 長押しのゲージを出す場所（ワールド）
-        public float betMultiplier;  // スロットの掛け金の倍率（正気度で変わる）
+        public float betMultiplier;  // スロットの掛け金の倍率（正気度のデバフ中は上がる）
+        public int heldValue;        // 手持ちのスクラップの売値の合計（出発のノルマ割れの判定に使う）
+        public int body;             // 体の状態（BodyCode の形。観戦の見え方・足音・セーブに使う）
+        public int panelSlot;        // 人体賭博のパネルを使っている台の番号（使っていなければ 0）
+        public int panelPart;        // パネルで選んでいる部位（無ければ -1）
+        public float panelHold;      // 「賭ける」の押し続け（0〜1）。回している間は 2
 
         public static PlayerStatus Empty()
         {
-            return new PlayerStatus { inventory = new string[InventorySize], selectedSlot = 0, hold = -1f, betMultiplier = 1f };
+            return new PlayerStatus { inventory = new string[InventorySize], selectedSlot = 0, hold = -1f, betMultiplier = 1f, panelPart = -1 };
         }
 
         public string Held =>
@@ -122,6 +126,25 @@ public class RemotePlayerSync : MonoBehaviour
             result.Add(pair.Key);
         }
         result.Sort();
+    }
+
+    /// <summary>他プレイヤー全員の席番号（倒れている人も含む。位置が届いている人）</summary>
+    public void GetRemoteIds(List<ulong> result)
+    {
+        result.Clear();
+        foreach (KeyValuePair<ulong, RemoteAvatar> pair in avatars)
+        {
+            if (pair.Value.root != null && pair.Value.initialized) result.Add(pair.Key);
+        }
+        result.Sort();
+    }
+
+    /// <summary>その人の体の中ほどの位置（最後に届いた足元の位置の 1m 上）。まだ届いていなければ false</summary>
+    public bool TryGetBodyPosition(ulong clientId, out Vector3 position)
+    {
+        bool known = avatars.TryGetValue(clientId, out RemoteAvatar avatar) && avatar.initialized;
+        position = known ? avatar.targetFeetPos + Vector3.up : Vector3.zero;
+        return known;
     }
 
     /// <summary>観戦中の相手の席番号（その人のアバターは隠す）。観戦していないときは -1</summary>
@@ -204,6 +227,9 @@ public class RemotePlayerSync : MonoBehaviour
     private void OnDestroy()
     {
         if (Instance == this) Instance = null;
+        // 借りていた姿は、シーンの物なので、隠して戻す
+        foreach (RemoteAvatar avatar in avatars.Values) ReleaseAvatar(avatar);
+        avatars.Clear();
         if (networkManager == null) return;
 
         networkManager.OnClientDisconnectCallback -= OnClientDisconnected;
@@ -263,6 +289,9 @@ public class RemotePlayerSync : MonoBehaviour
         status.playerId = PlayerIdentity.Id;
         status.playerAlias = PlayerIdentity.Alias;
         status.betMultiplier = localPc.BetPriceMultiplier;
+        status.heldValue = localPc.GetInventoryValue();
+        status.body = localPc.Body.Code;
+        WorldScreen.WriteStatus(ref status);
         if (localInteraction == null) localInteraction = localPc.GetComponentInChildren<PlayerInteraction>();
         if (localInteraction == null) localInteraction = FindAnyObjectByType<PlayerInteraction>();
         if (localInteraction != null) localInteraction.WriteHud(ref status);
@@ -303,6 +332,11 @@ public class RemotePlayerSync : MonoBehaviour
         writer.WriteValueSafe(status.promptPos);
         writer.WriteValueSafe(status.holdPos);
         writer.WriteValueSafe(status.betMultiplier);
+        writer.WriteValueSafe(status.heldValue);
+        writer.WriteValueSafe(status.body);
+        writer.WriteValueSafe(status.panelSlot);
+        writer.WriteValueSafe(status.panelPart);
+        writer.WriteValueSafe(status.panelHold);
     }
 
     private static PlayerStatus ReadStatus(FastBufferReader reader)
@@ -330,6 +364,11 @@ public class RemotePlayerSync : MonoBehaviour
         reader.ReadValueSafe(out status.promptPos);
         reader.ReadValueSafe(out status.holdPos);
         reader.ReadValueSafe(out status.betMultiplier);
+        reader.ReadValueSafe(out status.heldValue);
+        reader.ReadValueSafe(out status.body);
+        reader.ReadValueSafe(out status.panelSlot);
+        reader.ReadValueSafe(out status.panelPart);
+        reader.ReadValueSafe(out status.panelHold);
         return status;
     }
 
@@ -551,7 +590,7 @@ public class RemotePlayerSync : MonoBehaviour
     {
         if (avatars.TryGetValue(clientId, out RemoteAvatar avatar))
         {
-            DestroyAvatar(avatar);
+            ReleaseAvatar(avatar);
             avatars.Remove(clientId);
         }
     }
@@ -593,10 +632,9 @@ public class RemotePlayerSync : MonoBehaviour
         if (avatar.flashlight == null)
         {
             Light source = localMovement != null ? localMovement.Flashlight : null;
-            if (source == null) return;
+            Light copy = avatar.view.flashlight;
+            if (source == null || copy == null) return;
 
-            GameObject obj = new GameObject($"RemoteFlashlight_{avatar.clientId}");
-            Light copy = obj.AddComponent<Light>();
             copy.type = source.type;
             copy.color = source.color;
             copy.range = source.range;
@@ -608,6 +646,7 @@ public class RemotePlayerSync : MonoBehaviour
             copy.shadowBias = source.shadowBias;
             copy.shadowNormalBias = source.shadowNormalBias;
             copy.shadowNearPlane = source.shadowNearPlane;
+            copy.gameObject.SetActive(true);
             avatar.flashlight = copy;
         }
 
@@ -620,10 +659,13 @@ public class RemotePlayerSync : MonoBehaviour
         if (avatar.flashlight.enabled != on) avatar.flashlight.enabled = on;
     }
 
-    private static void DestroyAvatar(RemoteAvatar avatar)
+    /// <summary>借りていた姿を隠して、次の人が使えるようにする</summary>
+    private static void ReleaseAvatar(RemoteAvatar avatar)
     {
-        if (avatar.root != null) Destroy(avatar.root);
-        if (avatar.flashlight != null) Destroy(avatar.flashlight.gameObject);
+        if (avatar.heldVisual != null) Destroy(avatar.heldVisual);
+        if (avatar.flashlight != null) avatar.flashlight.gameObject.SetActive(false);
+        if (avatar.root != null) avatar.root.SetActive(false);
+        if (avatar.view != null) avatar.view.InUse = false;
     }
 
     // ------------------------------------------------------------------
@@ -634,7 +676,8 @@ public class RemotePlayerSync : MonoBehaviour
     {
         if (!avatars.TryGetValue(clientId, out RemoteAvatar avatar))
         {
-            avatar = CreateAvatar(clientId);
+            avatar = AcquireAvatar(clientId);
+            if (avatar == null) return;
             avatars[clientId] = avatar;
         }
 
@@ -651,7 +694,11 @@ public class RemotePlayerSync : MonoBehaviour
                 // 通信が途切れたあとや、ステージ開始のワープなど、極端に速い移動は足音にしない
                 if (elapsed < 1f && speed > 0.5f && speed < 14f)
                 {
-                    float loudness = crouching ? EnemyNoise.Crouch : (speed > SprintSpeedThreshold ? EnemyNoise.Sprint : EnemyNoise.Walk);
+                    bool sprinting = !crouching && speed > SprintSpeedThreshold;
+                    float loudness = crouching ? EnemyNoise.Crouch : (sprinting ? EnemyNoise.Sprint : EnemyNoise.Walk);
+                    // 脚を直した人は、足音が大きい
+                    if (PlayerBody.Local != null)
+                        loudness = PlayerBody.Local.StepNoise(avatar.status.body, loudness, !crouching && !sprinting);
                     EnemyNoise.Emit(feetPos, loudness);
                 }
                 avatar.stepPos = feetPos;
@@ -682,45 +729,39 @@ public class RemotePlayerSync : MonoBehaviour
         }
     }
 
-    private RemoteAvatar CreateAvatar(ulong clientId)
+    private bool noAvatarWarned;
+
+    /// <summary>シーンに置いてある姿から、空いている物を1つ借りて表示する（無ければ null）</summary>
+    private RemoteAvatar AcquireAvatar(ulong clientId)
     {
-        GameObject root = GameObject.CreatePrimitive(PrimitiveType.Capsule);
-        root.name = $"RemotePlayer_{clientId}";
-        root.AddComponent<FootstepAudio>(); // 仲間の足音
+        RemoteAvatarView free = null;
+        foreach (RemoteAvatarView candidate in FindObjectsByType<RemoteAvatarView>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+        {
+            if (candidate.InUse || candidate.body == null) continue;
+            if (free == null || candidate.transform.GetSiblingIndex() < free.transform.GetSiblingIndex()) free = candidate;
+        }
+        if (free == null)
+        {
+            if (!noAvatarWarned) Debug.LogWarning("[ONLINE] シーンの RemotePlayers に、空いている姿がありません。");
+            noAvatarWarned = true;
+            return null;
+        }
 
-        // プレイヤー同士がぶつかるよう、カプセルの当たり判定は残す。
-        // Ignore Raycast レイヤーにして、視線（インタラクト用のレイキャスト）や床判定の邪魔にならないようにする
-        root.layer = 2;
+        free.InUse = true;
+        GameObject root = free.body;
 
-        // 図形の標準の材質は、ビルドしたゲームではマゼンタになるので、付け替える
-        RuntimeMaterials.ApplyLit(root.GetComponent<Renderer>(), Color.HSVToRGB((clientId * 0.27f) % 1f, 0.6f, 0.95f));
+        // 体の色は、入った人の番号で決める
+        RuntimeMaterials.ApplyLit(free.bodyRenderer, Color.HSVToRGB((clientId * 0.27f) % 1f, 0.6f, 0.95f));
+        root.transform.localScale = Vector3.one;
+        if (free.nameLabel != null)
+        {
+            free.nameLabel.text = "";
+            free.nameLabel.enabled = true;
+        }
+        root.SetActive(true);
+        CharacterSeparation.Register(root.GetComponent<Collider>()); // 重なっても、壁の向こうへ押し出されないようにする
 
-        // 向きが分かるよう、前方に小さな目印を付ける
-        GameObject nose = GameObject.CreatePrimitive(PrimitiveType.Cube);
-        nose.name = "Nose";
-        Collider noseCol = nose.GetComponent<Collider>();
-        if (noseCol != null) Destroy(noseCol);
-        nose.transform.SetParent(root.transform, false);
-        nose.transform.localPosition = new Vector3(0f, 0.55f, 0.45f);
-        nose.transform.localScale = new Vector3(0.25f, 0.15f, 0.25f);
-        // 目印は目のすぐ前にあるので、本人の懐中電灯をさえぎらないよう、影を落とさない
-        nose.GetComponent<Renderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-        RuntimeMaterials.ApplyLit(nose.GetComponent<Renderer>(), new Color(0.85f, 0.85f, 0.85f));
-
-        // 手に持つアイテムを飾る位置（体の右前）
-        GameObject hand = new GameObject("HandAnchor");
-        hand.transform.SetParent(root.transform, false);
-        hand.transform.localPosition = new Vector3(0.45f, 0.15f, 0.5f);
-
-        GameObject labelObj = new GameObject("NameLabel");
-        labelObj.transform.SetParent(root.transform, false);
-        labelObj.transform.localPosition = new Vector3(0f, LabelHeightOffset, 0f);
-        TextMeshPro label = labelObj.AddComponent<TextMeshPro>();
-        label.alignment = TextAlignmentOptions.Center;
-        label.fontSize = LabelFontSize;
-        label.color = Color.white;
-
-        return new RemoteAvatar { clientId = clientId, root = root, label = label, handAnchor = hand.transform };
+        return new RemoteAvatar { clientId = clientId, view = free, root = root, label = free.nameLabel, handAnchor = free.handAnchor };
     }
 
     private void SmoothAvatars()
@@ -736,7 +777,7 @@ public class RemotePlayerSync : MonoBehaviour
         }
         foreach (ulong id in staleIds)
         {
-            DestroyAvatar(avatars[id]);
+            ReleaseAvatar(avatars[id]);
             avatars.Remove(id);
         }
 

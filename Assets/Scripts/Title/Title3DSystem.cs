@@ -78,6 +78,17 @@ public class Title3DSystem : MonoBehaviour
         if (MultiLobbyUI.OpenSolo(ShowMainMenu) == null) ShowMainMenu();
     }
 
+    /// <summary>タイトルの「TUTORIAL」：セーブを選ばずに、チュートリアルを始める</summary>
+    public void OnClickTutorial()
+    {
+        if (isStartingGame) return;
+        isStartingGame = true;
+        PlayClickSound();
+
+        TutorialMode.Begin();
+        StartCoroutine(TransitionToScene(singlePlaySceneName));
+    }
+
     public void OnClickMultiMode() { OpenMulti(MultiLobbyUI.Step.Menu); }
 
     /// <summary>タイトルの「HOST GAME」：ルームを作る（セーブ選択から）</summary>

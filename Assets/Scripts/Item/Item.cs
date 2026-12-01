@@ -9,15 +9,28 @@ public class Item : MonoBehaviour, IInteractable
     /// <summary>マルチプレイ同期用のID（0 = 同期しない）。マップ生成時のスクラップは生成順の連番、落とした物は GameplaySync.AllocateDropId()</summary>
     public int NetId { get; set; }
 
+    private float invincibleUntil;
+
+    /// <summary>いまは傷まない（敵が落としたばかりの物）</summary>
+    public bool IsInvincible => Time.time < invincibleUntil;
+
+    /// <summary>この秒数の間、ぶつけても爆発に巻き込まれても傷まないようにする</summary>
+    public void MakeInvincible(float seconds)
+    {
+        invincibleUntil = Time.time + seconds;
+    }
+
     private MapGenerator mapGenerator;
 
     /// <summary>この高さより下へ落ちたアイテム（落とし穴・マップの外）は、壊れてなくなる。床の高さは 0</summary>
     public const float BreakHeight = -8f;
 
-    // 落ちているアイテムは、見つけやすいように光らせる（爆弾は、点滅で分かるのでそのまま）
+    // 落ちているアイテムは、見つけやすいように光らせて、ぶつかり・爆発で傷むようにする（爆弾は、BombBox が扱う）
     private void Start()
     {
-        if (itemData != null && !itemData.IsBomb) ItemHighlight.Attach(gameObject);
+        if (itemData == null || itemData.IsBomb) return;
+        ItemHighlight.Attach(gameObject);
+        ScrapDamage.Attach(gameObject);
     }
 
     // マルチプレイでは、各PCがそれぞれ自分の画面のアイテムを同じ高さで壊す
@@ -26,6 +39,8 @@ public class Item : MonoBehaviour, IInteractable
         if (transform.position.y >= BreakHeight) return;
 
         if (itemData != null) Debug.Log($"[アイテム] {itemData.ItemName} は落下して壊れました。");
+        // 自分が落とした（投げた）物なら、自分の「壊した金額」に数える
+        if (itemData != null && !itemData.IsBomb && GameplaySync.IsDroppedByMe(NetId)) StageRecords.AddBroken(CurrentValue);
         gameObject.SetActive(false); // 破棄されるのは次のフレームなので、先に止める（爆弾が爆発しないように）
         Destroy(gameObject);
     }
@@ -53,7 +68,7 @@ public class Item : MonoBehaviour, IInteractable
         ownValue = Mathf.Max(0, value);
     }
 
-    /// <summary>ぶつけて金額が変わった。減った額を表示し、0 になったら壊れてなくなる</summary>
+    /// <summary>傷んで金額が変わった。減った額を表示し、0 になったら壊れてなくなる</summary>
     public void ApplyDamagedValue(int value)
     {
         int loss = CurrentValue - Mathf.Max(0, value);
@@ -69,7 +84,7 @@ public class Item : MonoBehaviour, IInteractable
             return;
         }
 
-        if (itemData != null) Debug.Log($"[アイテム] {itemData.ItemName} はぶつけて壊れました。");
+        if (itemData != null) Debug.Log($"[アイテム] {itemData.ItemName} は傷んで壊れました。");
         gameObject.SetActive(false);
         Destroy(gameObject);
     }

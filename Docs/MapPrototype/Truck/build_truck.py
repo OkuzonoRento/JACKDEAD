@@ -5,6 +5,8 @@
           --python Docs/MapPrototype/Truck/build_truck.py -- <プロジェクトの場所> <確認画像の出力先>
 
 出力は Assets/Models/TruckEntrance（textures と approach.json）。Unity 側は Assets/Editor/TruckEntranceImporter が読み込む。
+2026-11-30 にトラック本体は build_truck_interior.py で作り直した。ここの荷台の裸電球は Unity の取り込みで除き、
+確認画像のトラックの材質分け（truck_material）は前の形のためのもの。
 座標は「トラックのプレハブの中の位置（m）」: X はトラックの奥が +（部屋との境目が -10、トラックの後ろが 0）、Y が上、Z が横。
 """
 import bpy, sys, os, json, math, random

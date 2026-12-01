@@ -1,25 +1,20 @@
 using System.Collections;
 using UnityEngine;
-using UnityEngine.SceneManagement;
 
 /// <summary>
 /// タイトル画面のスロット台を、誰も触っていないのに勝手に回し続け、不気味にライトで照らす。
 /// ・実際のプレイと同じ演出（レバー → 回転・ガタガタ → 左から順に停止 → 当たりで膨らむ）を SlotMachineController.PlayDemoRoll で再生する
 /// ・回すのは不規則な間隔で、ときどき立て続けに2〜3回まわす
-/// ・Hierarchy に置いたスロット台（SlotMachineController 付き）を自動で見つけて使う。このスクリプトをシーンに置かなくても、
-///   タイトルシーンに SlotMachineController があれば自動で動く（下の Bootstrap）
+/// ・タイトルシーンに置いてある台（SlotMachineController 付き）を使う。ライト（台の子の EerieSpotPivot / EerieRim）と
+///   周りの暗さもシーンに保存してある（作り直すときは メニュー JackDead/Title/スロットのライトをシーンに反映）
 /// ・ライト演出: 真上から吊り下げ照明のように照らす青白いスポットライト（ゆっくり揺れて、ちらつき、ときどき消える）
-///   ＋ 台の背後の赤い光（スポットが消えた瞬間に強まる）＋ 周りの明るさを落として台だけ浮かび上がらせる
+///   ＋ 台の背後の赤い光（スポットが消えた瞬間に強まる）
 /// ・本体のわずかな傾きと震えも足す（どちらも切れる）
 /// </summary>
 public class TitleSlotMachine : MonoBehaviour
 {
     [Header("対象（空欄ならシーン内の SlotMachineController を自動で探す）")]
     public SlotMachineController machine;
-
-    [Header("互換用: 置いてなければこのプレハブを anchor の位置に生成する（Hierarchy に置いた場合は不要）")]
-    public GameObject slotPrefab;
-    public Transform anchor;
 
     [Header("回すタイミング")]
     [Tooltip("1回の演出が終わってから、次を回すまでの待ち時間（秒）の最小")]
@@ -60,42 +55,11 @@ public class TitleSlotMachine : MonoBehaviour
     private Quaternion spotBaseRot;
     private Quaternion appliedRotOffset = Quaternion.identity;
 
-    // 周りを暗くしたときの元の値（このシーンを離れるときに戻す）
-    private readonly System.Collections.Generic.List<Light> dimmedLights = new System.Collections.Generic.List<Light>();
-    private readonly System.Collections.Generic.List<float> dimmedOriginals = new System.Collections.Generic.List<float>();
-    private float originalAmbientIntensity;
-    private bool ambientDimmed;
-
-    // タイトルシーンに SlotMachineController があるのにこのスクリプトが無い場合、自動で付ける
-    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
-    private static void Bootstrap()
-    {
-        SceneManager.sceneLoaded -= OnSceneLoaded;
-        SceneManager.sceneLoaded += OnSceneLoaded;
-    }
-
-    private static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
-    {
-        if (FindAnyObjectByType<Title3DSystem>() == null) return; // タイトルシーンだけ
-        if (FindAnyObjectByType<TitleSlotMachine>() != null) return;
-        if (FindAnyObjectByType<SlotMachineController>() == null) return;
-        new GameObject("TitleSlotMachine (auto)").AddComponent<TitleSlotMachine>();
-    }
-
     private void Start()
     {
         seed = Random.value * 100f;
 
         if (machine == null) machine = FindAnyObjectByType<SlotMachineController>();
-
-        // Hierarchy に台が無いときだけ、プレハブから生成する
-        if (machine == null && slotPrefab != null)
-        {
-            Vector3 pos = anchor != null ? anchor.position : transform.position;
-            Quaternion rot = anchor != null ? anchor.rotation : transform.rotation;
-            GameObject go = Instantiate(slotPrefab, pos, rot, transform);
-            machine = go.GetComponentInChildren<SlotMachineController>();
-        }
 
         if (machine == null)
         {
@@ -106,21 +70,11 @@ public class TitleSlotMachine : MonoBehaviour
 
         PrepareForTitle();
 
-        if (eerieLight)
+        if (eerieLight && !UseBakedLights())
         {
-            // シーンに置いてあるライト（TitleLightBake が作る）があれば、それを使う。周りの暗さもシーンに保存済み
-            if (!UseBakedLights())
-            {
-                if (!sceneDimmed) DimSurroundings();
-                CreateLights();
-            }
+            Debug.LogWarning("[タイトルスロット] 台のライトがありません。メニュー JackDead/Title/スロットのライトをシーンに反映 を実行してください。");
         }
         StartCoroutine(AutoSpinLoop());
-    }
-
-    private void OnDestroy()
-    {
-        RestoreSurroundings();
     }
 
     /// <summary>
@@ -140,47 +94,6 @@ public class TitleSlotMachine : MonoBehaviour
 
     // ───────── ライト ─────────
 
-    /// <summary>台まわりの全体照明（ディレクショナルライト・環境光）を落とす。ほかのライトは触らない</summary>
-    private void DimSurroundings()
-    {
-        foreach (Light l in FindObjectsByType<Light>(FindObjectsSortMode.None))
-        {
-            if (l.type != LightType.Directional) continue;
-            dimmedLights.Add(l);
-            dimmedOriginals.Add(l.intensity);
-            l.intensity *= surroundingBrightness;
-        }
-
-        originalAmbientIntensity = RenderSettings.ambientIntensity;
-        RenderSettings.ambientIntensity = originalAmbientIntensity * surroundingBrightness;
-        ambientDimmed = true;
-    }
-
-    private void RestoreSurroundings()
-    {
-        for (int i = 0; i < dimmedLights.Count; i++)
-            if (dimmedLights[i] != null) dimmedLights[i].intensity = dimmedOriginals[i];
-        dimmedLights.Clear();
-        dimmedOriginals.Clear();
-
-        if (ambientDimmed) RenderSettings.ambientIntensity = originalAmbientIntensity;
-        ambientDimmed = false;
-    }
-
-    private bool TryGetMachineBounds(out Bounds bounds)
-    {
-        bounds = new Bounds(machine.transform.position, Vector3.zero);
-        bool found = false;
-        foreach (Renderer r in machine.GetComponentsInChildren<Renderer>())
-        {
-            if (!r.enabled || !r.gameObject.activeInHierarchy) continue;
-            if (r is ParticleSystemRenderer) continue;
-            if (!found) { bounds = r.bounds; found = true; }
-            else bounds.Encapsulate(r.bounds);
-        }
-        return found;
-    }
-
     /// <summary>台の子に置いてある EerieSpotPivot / EerieSpot / EerieRim を見つけて使う。見つからなければ false</summary>
     private bool UseBakedLights()
     {
@@ -194,72 +107,6 @@ public class TitleSlotMachine : MonoBehaviour
         rim = r != null ? r.GetComponent<Light>() : null;
         spotBaseRot = spotPivot.rotation;
         return spot != null;
-    }
-
-    /// <summary>エディターから呼ぶ。台のまわりに、スポットライトと背後の赤い光をシーンのオブジェクトとして作る</summary>
-    public void BuildLightsInScene()
-    {
-        if (machine == null) machine = FindAnyObjectByType<SlotMachineController>();
-        if (machine == null) return;
-        foreach (string n in new[] { "EerieSpotPivot", "EerieRim" })
-        {
-            Transform old = machine.transform.Find(n);
-            if (old != null) DestroyImmediate(old.gameObject);
-        }
-        CreateLights();
-    }
-
-    /// <summary>周りの明るさを、シーンのライトと環境光に直接反映する（実行時の DimSurroundings と同じ値）</summary>
-    public void DimSceneLights()
-    {
-        if (sceneDimmed) return;
-        sceneDimmed = true;
-        // すでに暗くなっている（環境光が目標以下）ときは、重ねて暗くしない
-        if (RenderSettings.ambientIntensity <= surroundingBrightness + 0.05f) return;
-        foreach (Light l in FindObjectsByType<Light>(FindObjectsSortMode.None))
-        {
-            if (l.type != LightType.Directional) continue;
-            l.intensity *= surroundingBrightness;
-        }
-        RenderSettings.ambientIntensity *= surroundingBrightness;
-    }
-
-    private void CreateLights()
-    {
-        TryGetMachineBounds(out Bounds b);
-        Vector3 center = b.center;
-
-        Camera cam = Camera.main;
-        Vector3 toCam = cam != null ? cam.transform.position - center : Vector3.back;
-        toCam.y = 0f;
-        toCam = toCam.sqrMagnitude > 0.0001f ? toCam.normalized : Vector3.back;
-
-        // 1. 真上のやや手前から吊り下げ照明のように照らす、冷たいスポットライト
-        spotPivot = new GameObject("EerieSpotPivot").transform;
-        spotPivot.SetParent(machine.transform, true);
-        spotPivot.position = new Vector3(center.x, b.max.y + spotHeight, center.z) + toCam * 0.6f;
-        spotPivot.rotation = Quaternion.LookRotation(center - spotPivot.position);
-        spotBaseRot = spotPivot.rotation;
-
-        spot = new GameObject("EerieSpot").AddComponent<Light>();
-        spot.transform.SetParent(spotPivot, false);
-        spot.type = LightType.Spot;
-        spot.color = spotColor;
-        spot.range = spotHeight + b.size.y + 4f;
-        spot.spotAngle = spotAngle;
-        spot.innerSpotAngle = spotAngle * 0.35f;
-        spot.intensity = spotIntensity;
-        spot.shadows = LightShadows.Soft;
-
-        // 2. 台の背後から輪郭を赤く縁取る光
-        rim = new GameObject("EerieRim").AddComponent<Light>();
-        rim.transform.SetParent(machine.transform, true);
-        rim.transform.position = center - toCam * (b.extents.magnitude + 0.5f) + Vector3.up * (b.extents.y * 0.2f);
-        rim.type = LightType.Point;
-        rim.color = rimColor;
-        rim.range = b.extents.magnitude * 3.5f + 2f;
-        rim.intensity = rimIntensity;
-        rim.shadows = LightShadows.None;
     }
 
     // ───────── 自動で回し続ける ─────────

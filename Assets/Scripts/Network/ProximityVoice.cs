@@ -320,13 +320,15 @@ public class ProximityVoice : MonoBehaviour
         try
         {
             float v = SettingsManager.VoiceVolume; // 0〜2（1 が標準）
-            if (v <= 0.001f)
+            if (v <= 0.001f || PlayerBody.Silent) // 両耳がなければ、仲間の声も聞こえない
             {
                 VivoxService.Instance.MuteOutputDevice();
                 return;
             }
             VivoxService.Instance.UnmuteOutputDevice();
             int vol = v <= 1f ? Mathf.RoundToInt(Mathf.Lerp(-50f, 0f, v)) : Mathf.RoundToInt(Mathf.Lerp(0f, 50f, v - 1f));
+            // 耳が悪くなると、声も小さくなる（届く距離の倍率が 0.65 なら、約 9 下げる）
+            vol -= Mathf.RoundToInt((1f - PlayerBody.HearingRange) * 25f);
             VivoxService.Instance.SetOutputDeviceVolume(Mathf.Clamp(vol, -50, 50));
         }
         catch (Exception) { }
@@ -402,14 +404,21 @@ public class ProximityVoice : MonoBehaviour
         return "-";
     }
 
-    private void OnGUI()
+    /// <summary>画面に出すマイクの状態（ボイスチャットに参加していなければ false）。表示は VoiceStatusUI</summary>
+    public static bool TryGetStatus(out string text, out Color color)
     {
-        if (currentMode == Mode.None) return;
+        if (instance != null) return instance.BuildStatus(out text, out color);
+        text = "";
+        color = Color.white;
+        return false;
+    }
 
-        // 右下に、小さな状態表示
-        GUIStyle style = new GUIStyle(GUI.skin.label) { fontSize = 16, alignment = TextAnchor.LowerRight };
-        string text;
-        Color color;
+    private bool BuildStatus(out string text, out Color color)
+    {
+        text = "";
+        color = Color.white;
+        if (currentMode == Mode.None) return false;
+
         if (micMuted)
         {
             text = Localization.T($"マイク: ミュート中 [{KeyName("MicMute")}]", $"MIC: MUTED [{KeyName("MicMute")}]");
@@ -428,9 +437,7 @@ public class ProximityVoice : MonoBehaviour
             color = new Color(0.7f, 1f, 0.7f);
         }
         if (currentMode == Mode.Dead) text = Localization.T("観戦者チャット  ", "SPECTATOR CHAT  ") + text;
-
-        style.normal.textColor = color;
-        GUI.Label(new Rect(Screen.width - 560f, Screen.height - 40f, 540f, 30f), text, style);
+        return true;
     }
 }
 #else
@@ -447,5 +454,11 @@ public class ProximityVoice : MonoBehaviour
     public static bool IsActive => false;
     public static void ApplyOutputVolume() { }
     public static void ApplyMicState() { }
+    public static bool TryGetStatus(out string text, out UnityEngine.Color color)
+    {
+        text = "";
+        color = UnityEngine.Color.white;
+        return false;
+    }
 }
 #endif

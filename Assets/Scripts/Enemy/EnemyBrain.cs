@@ -167,13 +167,31 @@ public class EnemyBrain : MonoBehaviour
 
     // ------------------------------------------------------------------
 
-    private const int DeadState = 9; // 位置の通知で「倒された」を伝える
+    private const int DeadState = 9;    // 位置の通知で「倒された」を伝える
+    private const int DespawnState = 8; // 位置の通知で「姿を消した」を伝える
+
+    /// <summary>プレイヤーを追っている最中（ホスト／ソロ）</summary>
+    public bool IsChasing => !isPuppet && state == AiState.Chase;
+
+    /// <summary>ホスト／ソロ：姿を消す（あとで EnemyDirector が出直させる）</summary>
+    public void Despawn()
+    {
+        if (dying || isPuppet) return;
+        GameplaySync.NotifyEnemyPose(NetId, transform.position, transform.eulerAngles.y, DespawnState);
+        if (Registry.TryGetValue(NetId, out EnemyBrain me) && me == this) Registry.Remove(NetId);
+        gameObject.SetActive(false);
+        Destroy(gameObject);
+    }
 
     private float health;
+    private bool dying;               // 倒れる演出の最中
+    private EnemyHitReaction reaction; // 当たった手応えと、倒れ方
 
     /// <summary>爆発の範囲内にいる敵へダメージを与える（距離で弱まる）。判定するのはホスト（敵を動かしている側）だけ</summary>
-    public static void DamageEnemiesInRadius(Vector3 center, float radius, float maxDamage)
+    /// <returns>この爆発で倒れた敵の数</returns>
+    public static int DamageEnemiesInRadius(Vector3 center, float radius, float maxDamage)
     {
+        int killed = 0;
         List<EnemyBrain> targets = new List<EnemyBrain>(Registry.Values);
         foreach (EnemyBrain enemy in targets)
         {
@@ -184,8 +202,9 @@ public class EnemyBrain : MonoBehaviour
             if (dist > radius) continue;
 
             float falloff = 1f - Mathf.Clamp01(dist / radius);
-            enemy.TakeBombDamage(maxDamage * Mathf.Lerp(0.25f, 1f, falloff));
+            if (enemy.TakeBombDamage(maxDamage * Mathf.Lerp(0.25f, 1f, falloff), center)) killed++;
         }
+        return killed;
     }
 
     /// <summary>
@@ -218,28 +237,77 @@ public class EnemyBrain : MonoBehaviour
     /// <summary>いまの動き（0 = 立ち, 1 = 歩き, 2 = 走り, 3 = 投げの構え）。足音や声に使う</summary>
     public int MotionState => (int)animState;
 
-    private void TakeBombDamage(float amount)
+    private bool TakeBombDamage(float amount, Vector3 center)
     {
-        if (immuneToBombs || isPuppet) return;
+        if (immuneToBombs || isPuppet || health <= 0f) return false;
         health -= amount;
-        if (health <= 0f) Die();
+        // 爆心の側の、体の表面で手応えを出す
+        Vector3 body = transform.position + Vector3.up * (colliderHeight * 0.55f);
+        Vector3 point = body + Vector3.ClampMagnitude(center - body, colliderRadius);
+        Hurt(point, ulong.MaxValue);
+        if (health > 0f) return false;
+        Die(point);
+        return true;
     }
 
     /// <summary>投げた物が当たった：ダメージを受けて、スタンする。判定するのはホストだけ</summary>
-    public void TakeThrownHit(float damage, float stunSeconds)
+    /// <param name="hitPoint">当たった場所</param>
+    /// <param name="shownBy">自分の画面で手応えをもう出した参加者の席番号（いなければ ulong.MaxValue）</param>
+    /// <returns>この当たりで倒れたら true</returns>
+    public bool TakeThrownHit(float damage, float stunSeconds, Vector3 hitPoint, ulong shownBy = ulong.MaxValue)
     {
-        if (isPuppet) return;
+        if (isPuppet || health <= 0f) return false;
         health -= damage;
         Debug.Log($"[敵] 投げた物が当たりました: ダメージ {damage:0.#} / 残り {Mathf.Max(0f, health):0}");
-        if (health <= 0f) Die();
-        else Stun(stunSeconds);
+        Hurt(hitPoint, shownBy);
+        if (health <= 0f)
+        {
+            Die(hitPoint);
+            return true;
+        }
+        Stun(stunSeconds);
+        return false;
     }
 
-    private void Die()
+    /// <summary>当たった手応え（赤い光・のけぞり・破片・音）を、この画面に出す</summary>
+    public void ShowHurt(Vector3 hitPoint)
     {
-        // 倒された：全員の画面から消す
+        if (!dying && reaction != null) reaction.Hit(hitPoint);
+    }
+
+    // ホスト／ソロ：自分の画面に出して、参加者にも知らせる
+    private void Hurt(Vector3 hitPoint, ulong shownBy)
+    {
+        ShowHurt(hitPoint);
+        GameplaySync.NotifyEnemyHurt(NetId, hitPoint, shownBy);
+    }
+
+    private void Die(Vector3 from)
+    {
+        // 倒された：全員の画面で倒れて消える。落とし物と出直しは EnemyDirector が決める
         GameplaySync.NotifyEnemyPose(NetId, transform.position, transform.eulerAngles.y, DeadState);
-        Destroy(gameObject);
+        if (EnemyDirector.Instance != null) EnemyDirector.Instance.Killed(this, transform.position);
+        StartDeath(from);
+    }
+
+    // 動きと当たり判定を止めて、倒れる演出へ（演出が終わると消える）
+    private void StartDeath(Vector3 from)
+    {
+        if (dying) return;
+        dying = true;
+        health = 0f;
+        if (Registry.TryGetValue(NetId, out EnemyBrain me) && me == this) Registry.Remove(NetId);
+        foreach (Collider body in GetComponentsInChildren<Collider>()) body.enabled = false;
+        if (agent != null) agent.enabled = false;
+        EnemyAudio voice = GetComponent<EnemyAudio>();
+        if (voice != null) voice.enabled = false;
+        // 倒れた姿勢で固まるように、動きの再生を止める
+        if (clipPlayables != null)
+            foreach (AnimationClipPlayable clip in clipPlayables)
+                if (clip.IsValid()) clip.SetSpeed(0);
+        enabled = false;
+        if (reaction != null) reaction.Die(from);
+        else Destroy(gameObject);
     }
 
     public static EnemyBrain Find(int netId)
@@ -251,9 +319,17 @@ public class EnemyBrain : MonoBehaviour
     {
         if (!Registry.TryGetValue(netId, out EnemyBrain enemy) || enemy == null || !enemy.isPuppet) return;
 
+        if (state == DespawnState)
+        {
+            Registry.Remove(netId);
+            enemy.gameObject.SetActive(false);
+            Destroy(enemy.gameObject);
+            return;
+        }
+
         if (state == DeadState)
         {
-            Destroy(enemy.gameObject);
+            enemy.StartDeath(enemy.reaction != null ? enemy.reaction.LastHitPoint : enemy.transform.position + enemy.transform.forward);
             return;
         }
 
@@ -280,6 +356,8 @@ public class EnemyBrain : MonoBehaviour
         isPuppet = net != null && net.IsOnline && !net.IsHost;
 
         health = maxHealth;
+        reaction = GetComponent<EnemyHitReaction>();
+        if (reaction == null) reaction = gameObject.AddComponent<EnemyHitReaction>();
 
         animator = GetComponentInChildren<Animator>();
         if (animator != null) animator.applyRootMotion = false;
@@ -292,6 +370,9 @@ public class EnemyBrain : MonoBehaviour
             col.height = colliderHeight;
             col.center = new Vector3(0f, colliderHeight * 0.5f, 0f);
         }
+
+        // 敵の体も位置を直接動かすので、重なった自分が壁の向こうへ押し出されないようにする
+        foreach (Collider body in GetComponentsInChildren<Collider>()) CharacterSeparation.Register(body);
 
         if (GetComponent<EnemyAudio>() == null) gameObject.AddComponent<EnemyAudio>(); // 足音・鈴・声
 

@@ -63,6 +63,9 @@ PrefabInstance:
     - targetCorrespondingSourceObject: {fileID: 100076, guid: 2baa67193142f624594cae43fbaf7cc4, type: 3}
       insertIndex: -1
       addedObject: {fileID: 3152788308880694850}
+    - targetCorrespondingSourceObject: {fileID: 100076, guid: 2baa67193142f624594cae43fbaf7cc4, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 9215090189175569586}
   m_SourcePrefab: {fileID: 100100000, guid: 2baa67193142f624594cae43fbaf7cc4, type: 3}
 --- !u!1 &8857674985143196238 stripped
 GameObject:
@@ -84,15 +87,40 @@ MonoBehaviour:
   patrolSpeed: 2
   chaseSpeed: 6.2
   turnSpeed: 300
+  chaseTurnSpeed: 540
+  runAnimSpeed: 1.3
   patrolRadius: 25
   patrolWaitRange: {x: 1, y: 3}
   sightRange: 22
   sightHalfAngle: 60
+  sightVerticalHalfAngle: 45
+  sightDownTilt: 10
   noiseGuessError: 0.2
-  noiseInvestigateSpeed: 3.5
   eyeHeight: 1.6
-  loseSightTime: 6
-  attackMinRange: 5
+  investigateMaxSeconds: 25
+  standingNoticeSeconds: {x: 0.9, y: 2.8}
+  crouchingNoticeSeconds: {x: 2, y: 4.5}
+  crouchSightRange: 11
+  instantNoticeRange: 3
+  instantNoticeRangeCrouching: 1.5
+  awarenessFadeTime: 2
+  suspicionLevel: 0.35
+  twoPartsTimeScale: 1.4
+  onePartTimeScale: 2.2
+  coverCheckHeight: 0.7
+  hiddenSightRange: 6
+  hiddenNoticeSeconds: {x: 3.5, y: 6}
+  instantNoticeRangeHidden: 0.8
+  chaseMemorySeconds: 3
+  predictDistance: 9
+  predictMaxSeconds: 4
+  seekSeconds: 5
+  seekRadius: 6
+  trackMemorySeconds: 1.5
+  alertSightHalfAngle: 120
+  alertSightVerticalHalfAngle: 75
+  alertSenseRange: 4
+  holdDistance: 4.5
   attackMaxRange: 15
   throwCooldown: 4
   throwWindup: 0.7
@@ -111,3 +139,25 @@ MonoBehaviour:
   walkClip: {fileID: 7400000, guid: b1a5e04ae51004842aba06704a6c2903, type: 3}
   runClip: {fileID: 7400000, guid: 1cb8ed3cbba15f0479fbae54e0a963df, type: 3}
   throwClip: {fileID: 0}
+--- !u!114 &9215090189175569586
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 8857674985143196238}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 1804dd8b8c885d343b18649b0ac441a0, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::EnemyHitReaction
+  flashColor: {r: 2.6, g: 0.28, b: 0.22, a: 1}
+  flashHold: 0.09
+  flashFade: 0.28
+  flinchAngle: 32
+  headAngle: 24
+  flinchSeconds: 0.55
+  fallSeconds: 0.6
+  fallAngle: 86
+  burstAfter: 1.2
+  lyingHeight: 0.35

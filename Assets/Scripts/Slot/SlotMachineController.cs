@@ -58,10 +58,30 @@ public class SlotMachineController : MonoBehaviour
     [Tooltip("各出目のリスト（倍率から当選確率が自動算出）")]
     [SerializeField] private List<SlotSymbolData> symbols = new List<SlotSymbolData>();
 
+    [Header("人体賭博（左のパネル）")]
+    [Tooltip("人体賭博で当たる確率（%）。部位は当たっても外れても失う")]
+    [SerializeField, Range(0f, 100f)] private float bodyBetWinRate = 40f;
+    [Tooltip("目の基準の額（レベル1。当たると、これに出目の倍率が掛かる）")]
+    [SerializeField, Min(0)] private int eyePrice = 4000;
+    [Tooltip("腕の基準の額（レベル1）")]
+    [SerializeField, Min(0)] private int armPrice = 3000;
+    [Tooltip("脚の基準の額（レベル1）")]
+    [SerializeField, Min(0)] private int legPrice = 3500;
+    [Tooltip("耳の基準の額（レベル1）")]
+    [SerializeField, Min(0)] private int earPrice = 2000;
+    private BodyPart? pendingStake; // 賭けていて、まだ取られていない部位
+
     [Header("当たりの演出")]
     [SerializeField] private SlotCelebrationSettings celebration = new SlotCelebrationSettings();
 
-    private SlotWinEffects winEffects;
+    [Tooltip("台の上に出す「×倍率」の文字（プレハブの子 RarityLabel）")]
+    [SerializeField] private TMPro.TextMeshPro rarityLabel;
+    [Tooltip("当たりの演出の部品（プレハブの子 WinEffects）")]
+    [SerializeField] private SlotWinEffects winEffects;
+    private bool winEffectsReady; // 演出の部品を、位置を測って使える状態にした
+
+    /// <summary>リールの表面より、窓の枠が手前に出ている距離（部品を置くエディターの処理が使う）</summary>
+    public float CelebrationFrameDepth => celebration.windowFrameDepth;
     private Coroutine punchCoroutine;
     private bool resultSettled; // 配当を受け取り済み（このあと攻撃を受けても、失うものはない）
     private Coroutine shakeCoroutine;
@@ -102,6 +122,125 @@ public class SlotMachineController : MonoBehaviour
     public int NetId { get; set; }
 
     public bool IsPlaying => isPlaying || remoteBusy;
+
+    /// <summary>他の人が、人体賭博のパネルを使っている</summary>
+    public bool IsPanelInUse => WorldScreen.TryGetRemoteUser(NetId, out _);
+
+    // ───────── 人体賭博 ─────────
+
+    private MapGenerator priceSource;
+
+    /// <summary>その部位の基準の額（今のレベルの価格）</summary>
+    public int BodyPrice(BodyPart part)
+    {
+        int basePrice;
+        switch (part)
+        {
+            case BodyPart.RightEye:
+            case BodyPart.LeftEye: basePrice = eyePrice; break;
+            case BodyPart.RightArm:
+            case BodyPart.LeftArm: basePrice = armPrice; break;
+            case BodyPart.RightLeg:
+            case BodyPart.LeftLeg: basePrice = legPrice; break;
+            default: basePrice = earPrice; break;
+        }
+        if (priceSource == null) priceSource = FindAnyObjectByType<MapGenerator>();
+        return priceSource != null ? priceSource.ScaleToCurrentPrice(basePrice) : basePrice;
+    }
+
+    /// <summary>部位を賭けて回す。始められなければ false（部位は失わない）</summary>
+    public bool OnBodyBet(BodyPart part)
+    {
+        if (IsPlaying || IsPanelInUse || !IsVisualReady || playerController == null) return false;
+        if (playerController.Body.Get(part) == PartState.Lost) return false;
+        StartCoroutine(PlayBodyBetSequence(part, BodyPrice(part)));
+        return true;
+    }
+
+    /// <summary>賭けた部位を取る（結果が出たとき・回転が中止されたとき）</summary>
+    private void TakeStake()
+    {
+        if (!pendingStake.HasValue) return;
+        BodyPart part = pendingStake.Value;
+        pendingStake = null;
+        if (playerController != null) playerController.Body.Lose(part);
+    }
+
+    /// <summary>人体賭博で当たったときの出目（再ロールは除き、出やすさは台の確率に合わせる）</summary>
+    private int RollPayoutIndex()
+    {
+        RecalculateWinRates();
+        float total = 0f;
+        foreach (SlotSymbolData symbol in symbols)
+            if (symbol.effectType == SlotSymbolEffect.Payout) total += Mathf.Max(0f, symbol.winRate);
+        if (total <= 0f) return BestPayoutIndex();
+
+        float roll = Random.Range(0f, total);
+        for (int i = 0; i < symbols.Count; i++)
+        {
+            if (symbols[i].effectType != SlotSymbolEffect.Payout) continue;
+            roll -= Mathf.Max(0f, symbols[i].winRate);
+            if (roll <= 0f) return i;
+        }
+        return BestPayoutIndex();
+    }
+
+    private IEnumerator PlayBodyBetSequence(BodyPart part, int price)
+    {
+        isPlaying = true;
+        resultSettled = false;
+        pendingStake = part;
+        StopCelebration();
+        GameplaySync.NotifySlotBegin(this);
+
+        yield return StartCoroutine(EnterPlayPosition());
+
+        int winningIndex = Random.value * 100f < bodyBetWinRate ? RollPayoutIndex() : -1;
+        AssignReelResults(winningIndex);
+        GameplaySync.NotifySlotRoll(this, currentResults);
+
+        SlotWinEffects effects = EnsureEffects();
+        yield return StartCoroutine(RollVisual(GetTargetStopOffset(), effects));
+
+        TakeStake(); // 部位は、当たっても外れても失う
+
+        if (winningIndex >= 0)
+        {
+            // この台の倍率は掛けない（額は部位で決まり、出目で変わる）
+            float multiplier = symbols[winningIndex].symbolMultiplier;
+            float buff = playerController != null ? playerController.GamblePayoutMultiplier : 1f;
+            int reward = Mathf.RoundToInt(price * multiplier * buff);
+            if (playerController != null)
+            {
+                playerController.OnGambleResult(true, multiplier);
+                playerController.AddMoney(reward);
+                StageRecords.AddSlotWon(reward);
+            }
+            Debug.Log($"[ 人体賭博 当選 ] {part} / 基準({price}) × 出目({multiplier}x) × 上乗せ({buff}x) = {reward}");
+
+            resultSettled = true;
+            SlotWinInfo info = new SlotWinInfo
+            {
+                tier = celebration.GetTier(1f, multiplier),
+                reward = reward,
+                symbolMultiplier = multiplier,
+                machineMultiplier = 1f,
+                buffMultiplier = buff
+            };
+            float wait = Celebrate(info, true);
+            GameplaySync.NotifySlotWin(this, info);
+            yield return new WaitForSeconds(wait + (celebration.enabled ? celebration.GetLinger(info.tier) : 0f));
+        }
+        else
+        {
+            if (playerController != null) playerController.OnGambleResult(false);
+            Debug.Log($"[ 人体賭博 ハズレ ] {part}");
+            if (effects != null) effects.PlayLose();
+        }
+
+        yield return new WaitForSeconds(resultSettled ? 0.1f : 0.8f);
+        LeavePlayPosition();
+    }
 
     public void SetRemoteBusy(bool busy)
     {
@@ -233,6 +372,7 @@ public class SlotMachineController : MonoBehaviour
 
         isPlaying = false;
         GameplaySync.NotifySlotEnd(this, true);
+        TakeStake(); // 賭けた部位は、中止されても戻らない
         Debug.Log(resultSettled
             ? "[スロット] 攻撃を受けたため、当たりの演出を中止しました（配当は受け取り済みです）。"
             : "[スロット] 攻撃を受けたため、回転を中止しました（賭け金は戻りません）。");
@@ -274,8 +414,11 @@ public class SlotMachineController : MonoBehaviour
         {
             playerMovement.UnlockControl();
         }
+        // 回している途中で台がなくなった（次のステージへ移った）ときも、賭けた部位は戻らない
+        if (isPlaying) TakeStake();
 
-        if (winEffects != null) Destroy(winEffects.gameObject);
+        // 演出の部品は、使うときに台から外している（台の揺れに引っ張られないように）ので、一緒に消す
+        if (winEffectsReady && winEffects != null) Destroy(winEffects.gameObject);
 
         if (runtimeTextures == null) return;
         for (int i = 0; i < runtimeTextures.Length; i++)
@@ -346,8 +489,6 @@ public class SlotMachineController : MonoBehaviour
         standPos = new Vector3(reelCenter.x, playerY, reelCenter.z) + frontNormal * standDistance;
     }
 
-    private TMPro.TextMeshPro rarityLabel;
-
     public float RarityMultiplier => slotRarityMultiplier;
 
     /// <summary>この台の倍率を設定し、台の上に「×倍率」を表示する（高倍率ほど目立つ色）</summary>
@@ -355,26 +496,8 @@ public class SlotMachineController : MonoBehaviour
     {
         slotRarityMultiplier = Mathf.Max(0.1f, multiplier);
 
-        if (rarityLabel == null)
-        {
-            GameObject labelObj = new GameObject("RarityLabel");
-            labelObj.transform.SetParent(transform, false);
-            Renderer[] renderers = GetComponentsInChildren<Renderer>();
-            Bounds bounds = new Bounds(transform.position, Vector3.zero);
-            bool first = true;
-            foreach (Renderer r in renderers)
-            {
-                if (r is TMPro.TMP_SubMeshUI || r.gameObject == labelObj) continue;
-                if (first) { bounds = r.bounds; first = false; } else bounds.Encapsulate(r.bounds);
-            }
-            labelObj.transform.position = new Vector3(bounds.center.x, bounds.max.y + 0.45f, bounds.center.z); // 下に当たりの掲示板が出る分、高くする
-
-            rarityLabel = labelObj.AddComponent<TMPro.TextMeshPro>();
-            rarityLabel.alignment = TMPro.TextAlignmentOptions.Center;
-            rarityLabel.fontSize = 4f;
-            rarityLabel.fontStyle = TMPro.FontStyles.Bold;
-        }
-
+        if (rarityLabel == null) return;
+        rarityLabel.gameObject.SetActive(true);
         rarityLabel.text = $"×{slotRarityMultiplier:0.#}";
         rarityLabel.color = slotRarityMultiplier >= 10f ? new Color(1f, 0.3f, 0.9f)
             : slotRarityMultiplier >= 5f ? new Color(1f, 0.55f, 0.1f)
@@ -386,7 +509,7 @@ public class SlotMachineController : MonoBehaviour
     private void LateUpdate()
     {
         // 倍率表示は常にカメラの方を向ける
-        if (rarityLabel != null && Camera.main != null)
+        if (rarityLabel != null && rarityLabel.gameObject.activeSelf && Camera.main != null)
         {
             rarityLabel.transform.rotation = Quaternion.LookRotation(
                 rarityLabel.transform.position - Camera.main.transform.position);
@@ -449,6 +572,18 @@ public class SlotMachineController : MonoBehaviour
         }
 
         return symbols.Count - 1;
+    }
+
+    /// <summary>配当がいちばん高い目（再ロールは除く）。無ければ -1</summary>
+    private int BestPayoutIndex()
+    {
+        int best = -1;
+        for (int i = 0; i < symbols.Count; i++)
+        {
+            if (symbols[i].effectType != SlotSymbolEffect.Payout) continue;
+            if (best < 0 || symbols[i].symbolMultiplier > symbols[best].symbolMultiplier) best = i;
+        }
+        return best;
     }
 
     private int GetRandomReelSymbolIndex()
@@ -603,7 +738,7 @@ public class SlotMachineController : MonoBehaviour
     }
 
     /// <summary>他プレイヤーが当てたときの演出（台の音と画面は、周りの人にも見える）</summary>
-    public void PlayRemoteWin(SlotWinTier tier, int reward, float symbolMultiplier, float buffMultiplier)
+    public void PlayRemoteWin(SlotWinTier tier, int reward, float symbolMultiplier, float buffMultiplier, float machineMultiplier)
     {
         if (isPlaying || !IsVisualReady) return;
 
@@ -612,7 +747,7 @@ public class SlotMachineController : MonoBehaviour
             tier = tier,
             reward = reward,
             symbolMultiplier = symbolMultiplier,
-            machineMultiplier = slotRarityMultiplier,
+            machineMultiplier = machineMultiplier,
             buffMultiplier = buffMultiplier
         };
 
@@ -671,7 +806,7 @@ public class SlotMachineController : MonoBehaviour
             if (machineBodyTransform != null) machineBodyTransform.localScale = bodyInitialLocalScale;
         }
 
-        if (winEffects == null) return;
+        if (!winEffectsReady) return;
         if (keepStartSound) winEffects.Clear();
         else winEffects.Stop();
     }
@@ -690,16 +825,22 @@ public class SlotMachineController : MonoBehaviour
     private SlotWinEffects EnsureEffects()
     {
         if (!celebration.enabled || reels == null || reels.Length == 0) return null;
-        if (winEffects == null)
+        if (winEffects == null) return null;
+        if (!winEffectsReady)
         {
-            winEffects = new GameObject("SlotWinEffects").AddComponent<SlotWinEffects>();
-            winEffects.Setup(MeasureAnchors(), reels, celebration);
+            winEffectsReady = true;
+            SlotAnchors anchors = MeasureAnchors();
+            // 台の揺れ・ふくらみに引っ張られないよう、台から外して、実寸にする
+            winEffects.transform.SetParent(null, false);
+            winEffects.transform.localScale = Vector3.one;
+            winEffects.gameObject.SetActive(true);
+            winEffects.Setup(anchors, reels, celebration);
         }
         return winEffects;
     }
 
     /// <summary>演出を置く場所：リールの窓の中心と大きさ、台の正面の向き、台の下端と上端</summary>
-    private SlotAnchors MeasureAnchors()
+    public SlotAnchors MeasureAnchors()
     {
         SlotAnchors anchors = new SlotAnchors();
         Vector3 first = GetVisualCenter(reels[0].transform);
@@ -834,25 +975,10 @@ public class SlotMachineController : MonoBehaviour
         if (playerController != null)
         {
             playerController.AddMoney(-cost);
+            StageRecords.AddSlotSpent(cost);
         }
 
-        // ボタンを押した音（てっててっててん）
-        float startWait = 0f;
-        SlotWinEffects starter = EnsureEffects();
-        if (starter != null)
-        {
-            starter.PlayStart();
-            startWait = SlotWinEffects.StartWait;
-        }
-
-        // ★ スロット正面の立ち位置と注視点を算出し、プレイヤーを滑らかに移動＆カメラ固定
-        if (playerMovement != null)
-        {
-            CalculateSlotStandAndLookPositions(out Vector3 standPos, out Vector3 lookPos);
-            playerMovement.LockControlAndMoveTo(standPos, lookPos, moveAndLookDuration);
-            startWait = Mathf.Max(startWait, moveAndLookDuration);
-        }
-        if (startWait > 0f) yield return new WaitForSeconds(startWait);
+        yield return StartCoroutine(EnterPlayPosition());
 
         float targetOffset = GetTargetStopOffset();
         bool needsRoll = true;
@@ -862,7 +988,8 @@ public class SlotMachineController : MonoBehaviour
             needsRoll = false;
 
             // 1. 内部抽選を実行し、各リールの停止目を決める（他プレイヤーにも同じ出目で演出を見せる）
-            int winningIndex = RollOutcomeIndex();
+            // チュートリアルでは、必ず当たる
+            int winningIndex = TutorialMode.IsActive ? BestPayoutIndex() : RollOutcomeIndex();
             AssignReelResults(winningIndex);
             GameplaySync.NotifySlotRoll(this, currentResults);
 
@@ -894,6 +1021,7 @@ public class SlotMachineController : MonoBehaviour
                     if (reward > 0 && playerController != null)
                     {
                         playerController.AddMoney(reward);
+                        StageRecords.AddSlotWon(reward);
                     }
 
                     Debug.Log($"[ 当選: 出目{winSymbol.symbolName} ({winSymbol.winRate}%) ] 賭け金({betAmount}) × 台倍率({slotRarityMultiplier}x) × 出目倍率({winSymbol.symbolMultiplier}x) = {reward}円獲得！");
@@ -922,7 +1050,32 @@ public class SlotMachineController : MonoBehaviour
 
         // 結果確認の余韻のあと、プレイヤーの移動＆視点ロックを解除（当たりは、演出の中で待った）
         yield return new WaitForSeconds(resultSettled ? 0.1f : 0.8f);
+        LeavePlayPosition();
+    }
 
+    /// <summary>ボタンを押した音（てっててっててん）を鳴らし、プレイヤーを台の正面へ移して固定する</summary>
+    private IEnumerator EnterPlayPosition()
+    {
+        float startWait = 0f;
+        SlotWinEffects starter = EnsureEffects();
+        if (starter != null)
+        {
+            starter.PlayStart();
+            startWait = SlotWinEffects.StartWait;
+        }
+
+        // ★ スロット正面の立ち位置と注視点を算出し、プレイヤーを滑らかに移動＆カメラ固定
+        if (playerMovement != null)
+        {
+            CalculateSlotStandAndLookPositions(out Vector3 standPos, out Vector3 lookPos);
+            playerMovement.LockControlAndMoveTo(standPos, lookPos, moveAndLookDuration);
+            startWait = Mathf.Max(startWait, moveAndLookDuration);
+        }
+        if (startWait > 0f) yield return new WaitForSeconds(startWait);
+    }
+
+    private void LeavePlayPosition()
+    {
         if (playerMovement != null)
         {
             playerMovement.UnlockControl();

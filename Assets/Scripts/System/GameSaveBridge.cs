@@ -55,7 +55,7 @@ public static class GameSaveBridge
         playerData.TotalRepaidDebt = Mathf.Max(0, data.totalRepaid);
         playerData.Inventory = new ItemDataAsset[3];
 
-        map.SetStartLevel(playerData.CurrentStageLevel);
+        map.SetStartLevel(playerData.CurrentStageLevel, data.atHospital);
 
         // 自分のステータス（体力・正気度・ドーパミン）を、ID で見分けて復元する。名前を変えていても同じ人として扱う。
         // 同じ PC の別プロセスと ID が重なっていた場合は、席番号つきの ID で保存されているので、それを先に探す
@@ -67,7 +67,7 @@ public static class GameSaveBridge
         }
         if (mine == null) mine = data.FindPlayerOrAlias(PlayerIdentity.Id, PlayerIdentity.Alias);
         if (mine != null) player.ApplySavedStats(mine.health, mine.sanity, mine.dopamine);
-
+        playerData.Body = mine != null ? mine.body : 0;
 
         Debug.Log($"[SAVE] スロット{SaveSystem.ActiveSlotIndex}を読み込みました: DAY {data.currentDay} / 所持金 ${data.currentMoney:N0} / 返済済み ${data.totalRepaid:N0}");
     }
@@ -83,9 +83,11 @@ public static class GameSaveBridge
 
         PlayerSaveEntry mine = data.GetOrAddPlayer(PlayerIdentity.Id, PlayerIdentity.Alias);
         mine.lastName = localName;
-        mine.health = player.Health;
-        mine.sanity = player.Sanity;
+        // 倒れている人は、次のステージで復活するときの値を保存する
+        mine.health = player.IsSpectating ? player.ReviveHealth : player.Health;
+        mine.sanity = player.IsSpectating ? player.ReviveSanity : player.Sanity;
         mine.dopamine = player.Dopamine;
+        mine.body = player.Body.Code;
 
         if (net == null || !net.IsOnline || RemotePlayerSync.Instance == null) return;
 
@@ -108,9 +110,11 @@ public static class GameSaveBridge
 
             PlayerSaveEntry entry = data.GetOrAddPlayer(id, alias);
             entry.lastName = other.name;
-            entry.health = other.status.health;
-            entry.sanity = other.status.sanity;
+            bool down = GameplaySync.IsDead(other.clientId);
+            entry.health = down ? player.ReviveHealth : other.status.health;
+            entry.sanity = down ? player.ReviveSanity : other.status.sanity;
             entry.dopamine = other.status.dopamine;
+            entry.body = other.status.body;
         }
     }
 
@@ -132,6 +136,7 @@ public static class GameSaveBridge
 
         data.currentMoney = player.PlayerMoney;
         data.currentDay = map.CurrentStageLevel;
+        data.atHospital = map.IsHospital;
         data.totalRepaid = player.PlayerData.TotalRepaidDebt;
         data.remainingDebt = Mathf.Max(0, map.TotalDebt - data.totalRepaid);
         SavePlayerStats(data, player);
@@ -152,7 +157,7 @@ public static class GameSaveBridge
     /// </summary>
     public static void DeleteSaveOnDeath()
     {
-        if (!CanWriteSave()) return;
+        if (!CanWriteSave() || TutorialMode.IsActive) return; // チュートリアルは、セーブに触れない
 
         SaveSystem.DeleteSlot(SaveSystem.ActiveSlotIndex);
         // メモリ上のデータも初期化し、この後に誤って保存し直されないようにする

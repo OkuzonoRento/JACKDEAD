@@ -39,7 +39,8 @@ public class LobbyMember
 public class NetworkSession : MonoBehaviour
 {
     public const int MaxPlayers = 6;
-    public const int CompatVersion = 1;
+    /// <summary>通信の中身（メッセージの種類や並び）を変えたら、必ず上げる。違う版どうしは、部屋に入れない</summary>
+    public const int CompatVersion = 8;
     public const string GameSceneName = "SampleScene";
     public const string TitleSceneName = "TitleScene";
 
@@ -83,7 +84,7 @@ public class NetworkSession : MonoBehaviour
     /// <summary>ホストのセーブデータ（ゲーム開始時に配布される）。参加者はこれを元にプレイする</summary>
     public GameSaveData SharedSave { get; private set; }
 
-    public event System.Action<int, int> StageClearReceived; // (クリアしたレベル, 精算後の共有所持金)
+    public event System.Action<int, int, int> StageClearReceived; // (クリアしたレベル, 精算後の共有所持金, ノルマの不足額。足りていれば 0)
 
     private NetworkManager networkManager;
     private UnityTransport transport;
@@ -689,13 +690,13 @@ public class NetworkSession : MonoBehaviour
     /// <summary>
     /// ステージクリアを全員に知らせる（レバーを引いた人から呼ぶ）
     /// </summary>
-    public void BroadcastStageClear(int clearedLevel, int newMoney)
+    public void BroadcastStageClear(int clearedLevel, int newMoney, int shortfall)
     {
         if (!IsOnline || networkManager == null || !networkManager.IsListening) return;
 
         if (networkManager.IsHost)
         {
-            SendStageClear(clearedLevel, newMoney, ulong.MaxValue);
+            SendStageClear(clearedLevel, newMoney, shortfall, ulong.MaxValue);
         }
         else
         {
@@ -703,13 +704,14 @@ public class NetworkSession : MonoBehaviour
             {
                 writer.WriteValueSafe(clearedLevel);
                 writer.WriteValueSafe(newMoney);
+                writer.WriteValueSafe(shortfall);
                 networkManager.CustomMessagingManager.SendNamedMessage(
                     MsgStageClear, NetworkManager.ServerClientId, writer, NetworkDelivery.ReliableSequenced);
             }
         }
     }
 
-    private void SendStageClear(int clearedLevel, int newMoney, ulong exceptClientId)
+    private void SendStageClear(int clearedLevel, int newMoney, int shortfall, ulong exceptClientId)
     {
         foreach (ulong clientId in networkManager.ConnectedClientsIds)
         {
@@ -719,6 +721,7 @@ public class NetworkSession : MonoBehaviour
             {
                 writer.WriteValueSafe(clearedLevel);
                 writer.WriteValueSafe(newMoney);
+                writer.WriteValueSafe(shortfall);
                 networkManager.CustomMessagingManager.SendNamedMessage(
                     MsgStageClear, clientId, writer, NetworkDelivery.ReliableSequenced);
             }
@@ -729,14 +732,15 @@ public class NetworkSession : MonoBehaviour
     {
         reader.ReadValueSafe(out int clearedLevel);
         reader.ReadValueSafe(out int newMoney);
+        reader.ReadValueSafe(out int shortfall);
 
         // ホストは、送ってきた人以外の参加者へ転送する
         if (networkManager.IsHost)
         {
-            SendStageClear(clearedLevel, newMoney, senderId);
+            SendStageClear(clearedLevel, newMoney, shortfall, senderId);
         }
 
-        StageClearReceived?.Invoke(clearedLevel, newMoney);
+        StageClearReceived?.Invoke(clearedLevel, newMoney, shortfall);
     }
 
     // ------------------------------------------------------------------

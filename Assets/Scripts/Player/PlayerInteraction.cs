@@ -1,4 +1,4 @@
-﻿using UnityEngine;
+using UnityEngine;
 using UnityEngine.UI;
 using UnityEngine.InputSystem;
 using TMPro;
@@ -102,6 +102,8 @@ public class PlayerInteraction : MonoBehaviour
         PlayerController owner = GetComponentInParent<PlayerController>();
         PlayerMovement stunnedCheck = owner != null ? owner.GetComponent<PlayerMovement>() : null;
         ItemHighlight.Apply(itemGlow);
+        // 人体賭博のパネルを触っている間は、照準を消す
+        if (reticleImage != null && reticleImage.enabled == WorldScreen.IsOpen) reticleImage.enabled = !WorldScreen.IsOpen;
         if (owner != null && owner.IsSpectating)
         {
             ItemHighlight.SetFocus(null);
@@ -115,6 +117,25 @@ public class PlayerInteraction : MonoBehaviour
             HideSpectatedHud();
         }
         if (PauseMenu.IsOpen || (stunnedCheck != null && stunnedCheck.IsStunned)) return;
+
+        // 出発のあと、リザルト画面と次のステージへの移り変わりの間は、何も操作できない
+        // （同じキーでリザルトの罰スロットを止めるので、後ろの物を拾ったりしないように）
+        if (owner != null && owner.IsInvulnerable())
+        {
+            ResetHold();
+            UpdateReticleColor(false);
+            ClearPrompt();
+            ItemHighlight.SetFocus(null);
+            return;
+        }
+
+        // 人体賭博のパネルを触っている間は、他の操作を受け付けない
+        if (WorldScreen.BlocksInput)
+        {
+            ClearPrompt();
+            ItemHighlight.SetFocus(null);
+            return;
+        }
 
         CheckForInteractables();
         ItemHighlight.SetFocus(currentInteractable as Item); // 照準が合っているアイテムは、より明るく
@@ -294,6 +315,18 @@ public class PlayerInteraction : MonoBehaviour
         bool isInteractPressed = interactAction != null && interactAction.IsPressed();
         bool hasTarget = currentInteractable != null;
 
+        // 画面になっている物は、左クリックですぐ操作できる
+        Mouse mouse = Mouse.current;
+        if (currentInteractable is IClickInteractable && mouse != null && mouse.leftButton.wasPressedThisFrame &&
+            currentInteractable.CanInteract())
+        {
+            IInteractable clicked = currentInteractable;
+            ResetHold();
+            ClearPrompt();
+            clicked.OnInteract();
+            return;
+        }
+
         if (!isInteractPressed)
         {
             hasTriggeredAction = false;
@@ -303,6 +336,7 @@ public class PlayerInteraction : MonoBehaviour
         {
             if (!currentInteractable.CanInteract())
             {
+                if (interactAction.WasPressedThisFrame()) (currentInteractable as IHoldFeedback)?.OnHoldDenied();
                 ResetHold();
                 return;
             }
@@ -332,6 +366,7 @@ public class PlayerInteraction : MonoBehaviour
             // ★ スロットボタンとアイテム等で長押し時間を別々に取得
             float targetHoldTime = GetTargetHoldDuration(currentInteractable);
             float progress = Mathf.Clamp01(currentHoldTime / targetHoldTime);
+            (currentInteractable as IHoldFeedback)?.OnHoldProgress(progress);
 
             if (radialProgressBar != null)
             {
@@ -370,14 +405,18 @@ public class PlayerInteraction : MonoBehaviour
     /// </summary>
     private float GetTargetHoldDuration(IInteractable interactable)
     {
+        // 腕を失う（直す）と、長押しに時間がかかる
+        PlayerBody body = playerController != null ? playerController.Body : null;
+        float armScale = body == null ? 1f : interactable is Item ? body.PickupHoldScale : body.OperateHoldScale;
+
         if (interactable is SlotButtonInteractable)
         {
-            return Mathf.Max(MinHoldDuration, slotButtonHoldTime);
+            return Mathf.Max(MinHoldDuration, slotButtonHoldTime * armScale);
         }
 
         float customTime = interactable.GetHoldTime();
         float resolvedTime = customTime > 0f ? customTime : defaultRequiredHoldTime;
-        return Mathf.Max(MinHoldDuration, resolvedTime);
+        return Mathf.Max(MinHoldDuration, resolvedTime * armScale);
     }
 
     private void HandleItemDropInput()

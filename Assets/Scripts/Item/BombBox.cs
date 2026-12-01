@@ -7,6 +7,8 @@ using UnityEngine;
 /// ・導火線が尽きると爆発し、範囲内のローカルプレイヤーへダメージ（距離で減衰）
 /// ・インベントリに入れて持っている間も導火線は進む（PlayerController 側で管理）。残り時間は拾う／落とすときに引き継ぐ
 /// マルチプレイでは各PCが同じ Box を同じタイミングで爆発させ、それぞれ自分のプレイヤーだけにダメージを与える。
+/// 直撃（ダメージとスタン）は、箱を受け持つPC（投げた人。敵の箱はホスト）が決めて、当てられた人へ知らせる。
+/// ほかのPCの箱は持ち主の位置を追いかけるだけで、当たる前にはね返った動きになるので、そこでは判定できない。
 /// </summary>
 public class BombBox : MonoBehaviour
 {
@@ -145,7 +147,7 @@ public class BombBox : MonoBehaviour
                 center = b.center;
             }
             foreach (Collider c in cols) c.enabled = false;
-            ExplodeAt(center, explosionRadius, explosionDamage);
+            ExplodeAt(center, explosionRadius, explosionDamage, OwnerId);
             Destroy(gameObject);
             return;
         }
@@ -177,7 +179,7 @@ public class BombBox : MonoBehaviour
 
     private void CheckDirectHit()
     {
-        if (bounced || Time.time < nextHitTime) return;
+        if (bounced || Time.time < nextHitTime || !DecidesHits) return;
         if (rb == null || rb.linearVelocity.magnitude < hitMinSpeed) return;
 
         EnsureLocalPlayer();
@@ -198,11 +200,23 @@ public class BombBox : MonoBehaviour
         if (localPlayer != null) localController = localPlayer.GetComponent<CharacterController>();
     }
 
+    private Item item;
+
+    /// <summary>この箱の直撃を、このPCが決めるか</summary>
+    private bool DecidesHits
+    {
+        get
+        {
+            if (item == null) item = GetComponent<Item>();
+            return item == null || GameplaySync.OwnsItemDamage(item.NetId);
+        }
+    }
+
     private void HitLocalPlayer()
     {
         nextHitTime = Time.time + hitInterval;
         bounced = true; // 当たったら、そのあとはもう当たらない（一度バウンドしたのと同じ）
-        localPlayer.TakeDamage(directHitDamage, "HIT BY BOX");
+        localPlayer.TakeDamage(directHitDamage, "HIT BY BOX", OwnerId);
         localPlayer.Stun(stunDuration);
     }
 
@@ -219,7 +233,14 @@ public class BombBox : MonoBehaviour
     {
         thrower = enemy;
         throwTime = Time.time;
+        FromEnemy = true;
     }
+
+    /// <summary>敵が投げた Box</summary>
+    public bool FromEnemy { get; private set; }
+
+    /// <summary>この Box を最後に投げた（置いた）プレイヤーの席番号。敵が投げた物などは -1。爆発で倒した数の記録に使う</summary>
+    public long OwnerId { get; set; } = -1;
 
     private void OnCollisionEnter(Collision collision)
     {
@@ -240,11 +261,20 @@ public class BombBox : MonoBehaviour
         PlayerController player = collision.collider.GetComponentInParent<PlayerController>();
         if (player != null)
         {
-            if (!bounced && impact >= hitMinSpeed && !player.IsDown)
+            if (!bounced && impact >= hitMinSpeed && !player.IsDown && DecidesHits)
             {
                 localPlayer = player;
                 HitLocalPlayer();
             }
+            bounced = true;
+            return;
+        }
+
+        // 他のプレイヤーに当たった：受け持つPCなら、当てられた人の画面でダメージとスタンを与えてもらう
+        if (RemotePlayerSync.Instance != null && RemotePlayerSync.Instance.TryGetClientId(collision.collider, out ulong clientId))
+        {
+            if (!bounced && impact >= hitMinSpeed && DecidesHits)
+                GameplaySync.NotifyBoxHit(clientId, directHitDamage, stunDuration, OwnerId);
             bounced = true;
             return;
         }
@@ -257,16 +287,19 @@ public class BombBox : MonoBehaviour
     // 爆発（静的）。ローカルプレイヤーだけにダメージを与え、見た目を出す
     // ------------------------------------------------------------------
 
-    public static void ExplodeAt(Vector3 position, float radius, float maxDamage)
+    /// <param name="ownerId">爆発させたプレイヤーの席番号（敵の物は -1）</param>
+    public static void ExplodeAt(Vector3 position, float radius, float maxDamage, long ownerId = -1)
     {
-        SpawnExplosionEffect(position, radius);
+        ExplosionEffect.Play(position, radius);
         GameAudio.PlayAt(GameSound.Explosion, position, 1f, Random.Range(0.92f, 1.06f), 70f);
         EnemyNoise.Emit(position, EnemyNoise.Explosion);
 
         // 敵へのダメージ（敵ごとに無効かどうかを持つ。判定するのはホストだけ）
-        EnemyBrain.DamageEnemiesInRadius(position, radius, maxDamage);
+        int killed = EnemyBrain.DamageEnemiesInRadius(position, radius, maxDamage);
+        GameplaySync.CreditEnemyKills(ownerId, killed);
 
         BlastItems(position, radius);
+        ScrapDamage.Explode(position, radius, ownerId); // 巻き込まれたスクラップは、金額が減る
 
         PlayerController pc = FindAnyObjectByType<PlayerController>();
         if (pc == null || pc.IsDown) return;
@@ -281,7 +314,7 @@ public class BombBox : MonoBehaviour
 
         float falloff = 1f - Mathf.Clamp01(distance / radius);
         float damage = Mathf.Max(1f, maxDamage * Mathf.Lerp(0.25f, 1f, falloff));
-        pc.TakeDamage(damage, "BLOWN UP");
+        pc.TakeDamage(damage, "BLOWN UP", ownerId);
 
         // 爆心から離れる向きへ吹き飛ばす（近いほど強く、少し上へ浮く）。着地するまで操作できない
         // 爆心 → 体の中心 の向き（水平）。ほぼ真上・真下にいる場合は、体が向いている方向の逆へ
@@ -319,48 +352,6 @@ public class BombBox : MonoBehaviour
             Rigidbody body = col.attachedRigidbody;
             if (body == null || body.isKinematic || !blasted.Add(body)) continue;
             body.AddExplosionForce(8f, position, radius, 1f, ForceMode.VelocityChange);
-        }
-    }
-
-    private static void SpawnExplosionEffect(Vector3 position, float radius)
-    {
-        GameObject fx = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-        fx.name = "BoxExplosionFx";
-        Destroy(fx.GetComponent<Collider>());
-        fx.transform.position = position;
-        fx.transform.localScale = Vector3.one * 0.5f;
-
-        RuntimeMaterials.ApplyUnlit(fx.GetComponent<Renderer>(), new Color(1f, 0.55f, 0.1f));
-
-        Light light = fx.AddComponent<Light>();
-        light.color = new Color(1f, 0.6f, 0.2f);
-        light.range = radius * 2f;
-        light.intensity = 8f;
-
-        fx.AddComponent<ExplosionFx>().Setup(radius);
-    }
-
-    private class ExplosionFx : MonoBehaviour
-    {
-        private const float Duration = 0.4f;
-        private float radius;
-        private float elapsed;
-        private Light fxLight;
-
-        public void Setup(float explosionRadius)
-        {
-            radius = explosionRadius;
-            fxLight = GetComponent<Light>();
-        }
-
-        private void Update()
-        {
-            elapsed += Time.deltaTime;
-            float t = Mathf.Clamp01(elapsed / Duration);
-            float scale = Mathf.Lerp(0.5f, radius * 2f, 1f - (1f - t) * (1f - t));
-            transform.localScale = Vector3.one * scale;
-            if (fxLight != null) fxLight.intensity = Mathf.Lerp(8f, 0f, t);
-            if (t >= 1f) Destroy(gameObject);
         }
     }
 }

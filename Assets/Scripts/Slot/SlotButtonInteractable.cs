@@ -40,7 +40,7 @@ public class SlotButtonInteractable : MonoBehaviour, IInteractable
 
     private PlayerController player;
 
-    /// <summary>実際に払う掛け金。正気度が低いと上がる（もらえる配当は、上がる前の額が基準のまま）</summary>
+    /// <summary>実際に払う掛け金。正気度のデバフ中は上がる（もらえる配当は、上がる前の額が基準のまま）</summary>
     private int CurrentCost
     {
         get
@@ -96,10 +96,23 @@ public class SlotButtonInteractable : MonoBehaviour, IInteractable
 
     public float GetHoldTime() => holdTime;
 
+    private TutorialController tutorial;
+
     public bool CanInteract()
     {
         if (slotMachine == null) return false;
-        return !slotMachine.IsPlaying && slotMachine.HasEnoughMoney(CurrentCost);
+
+        // 出発のカウントダウン中は回せない（精算の直前に、所持金を賭けられないように）
+        if (DepartureLever.Counting != null) return false;
+
+        // チュートリアルでは、スロットの案内まで進むまで回せない
+        if (TutorialMode.IsActive)
+        {
+            if (tutorial == null) tutorial = FindAnyObjectByType<TutorialController>();
+            if (tutorial != null && !tutorial.CanUseSlot) return false;
+        }
+
+        return !slotMachine.IsPlaying && !slotMachine.IsPanelInUse && slotMachine.HasEnoughMoney(CurrentCost);
     }
 
     public void OnInteract()

@@ -23,6 +23,8 @@ public class ResultUIController : MonoBehaviour
     [SerializeField, Min(0.1f)] private float countUpDuration = 0.75f;
     [Tooltip("すべての演出が終わってから自動で次ステージへ進むまでの余韻時間（秒）")]
     [SerializeField, Min(0.5f)] private float autoAdvanceDelay = 2.0f;
+    [Tooltip("レバーを引き切ってから、結果の画面を出すまでの時間（秒）。レバーが下まで落ちるのを見せる")]
+    [SerializeField, Min(0f)] private float leverViewSeconds = 0.7f;
 
     [Header("テキスト表示参照")]
     [Tooltip("クリアしたステージ番号（例: STAGE 1 CLEAR）")]
@@ -38,6 +40,16 @@ public class ResultUIController : MonoBehaviour
     [SerializeField] private Slider healthGaugeSlider;
     [SerializeField] private Slider sanityGaugeSlider;
     [SerializeField] private Slider dopamineGaugeSlider;
+
+    [Header("指示書と処分通知")]
+    [Tooltip("左側の指示書（シーンの ResultUI の子）。見出しと金額の文字は、この紙の上にある")]
+    [SerializeField] private InstructionSheetUI instructionSheet;
+    [Tooltip("右側の処分通知（シーンの ResultUI の子）。ノルマ割れなら罰のハンコ、満たせば「処分無し」")]
+    [SerializeField] private PenaltySlotUI penaltySlot;
+
+    [Header("称号カード")]
+    [Tooltip("マルチプレイで、リザルトの最後に出す称号カード（シーンの ResultUI の子）")]
+    [SerializeField] private StageRecordCardsUI recordCards;
 
     [Header("身体欠損・デバフ確認UI（拡張用）")]
     [Tooltip("身体部位の状態を表示するUIオブジェクト群（任意）")]
@@ -56,6 +68,12 @@ public class ResultUIController : MonoBehaviour
     [Tooltip("ゲームオーバー後に遷移するタイトルシーン名（Build Settings に登録が必要）")]
     [SerializeField] private string titleSceneName = "TitleScene";
 
+    [Header("暗転とタイトルカード（シーンの TransitionFaderCanvas）")]
+    [Tooltip("画面全体を黒くする板")]
+    [SerializeField] private Image fadeImage;
+    [Tooltip("暗転した画面に出す、ステージ名・GAME OVER の文字")]
+    [SerializeField] private TextMeshProUGUI cardText;
+
     [Header("参照")]
     [SerializeField] private MapGenerator mapGenerator;
     [SerializeField] private PlayerController playerController;
@@ -66,19 +84,15 @@ public class ResultUIController : MonoBehaviour
     private const float PopPunchScale = 1.25f;
     private const float TitlePopDuration = 0.25f;
     private const float EaseOutPower = 3f;
-    private const int FaderSortingOrder = 5000;
-    private const float GameOverTitleSize = 110f;
-    private const float DebtStatusFontSize = 48f;
-
-    private Image fadeImage;
-    private TextMeshProUGUI gameOverText;
     private bool isTransitioning = false;
-    private TextMeshProUGUI debtStatusText;
 
-    private readonly Color surplusFlashColor = new Color(0.3f, 1f, 0.4f, 1f);
+    private readonly Color surplusFlashColor = new Color(0.06f, 0.55f, 0.18f, 1f); // 指示書の紙の上で読める濃い緑
+    private readonly Color paperInkColor = new Color(0.14f, 0.11f, 0.09f, 1f);     // 指示書の黒い文字
+    private readonly Color shortInkColor = new Color(0.66f, 0.11f, 0.08f, 1f);     // 不足のときの赤い文字
     private readonly Color stageCardColor = new Color(1f, 0.85f, 0.2f, 1f);
 
     private bool isResultShowing = false;
+    private int quotaShortfall; // 今回の出発で足りなかった額（0 = 足りた）
     private Coroutine resultSequenceCoroutine;
 
     private Vector3 titleDefaultScale = Vector3.one;
@@ -115,7 +129,17 @@ public class ResultUIController : MonoBehaviour
         }
 
         CacheDefaultUIStates();
-        BuildFaderCanvas();
+        if (fadeImage == null || cardText == null)
+        {
+            Debug.LogError("[リザルト] 暗転の部品がありません。メニュー JackDead/Game/表示の部品をシーンに作成 を実行してください。");
+        }
+        else
+        {
+            // シーン上で確かめるために出していても、始まりは必ず透明で、文字は隠す
+            SetFadeAlpha(0f);
+            fadeImage.raycastTarget = false;
+            cardText.gameObject.SetActive(false);
+        }
 
         if (resultPanelObj != null)
         {
@@ -139,7 +163,7 @@ public class ResultUIController : MonoBehaviour
     {
         isTransitioning = true;
         SetFadeAlpha(1f);
-        fadeImage.raycastTarget = true;
+        if (fadeImage != null) fadeImage.raycastTarget = true;
 
         // マップ生成（ノルマの決定と、出現位置への移動）が終わるのを待つ
         yield return null;
@@ -157,9 +181,22 @@ public class ResultUIController : MonoBehaviour
         float cardStart = Time.unscaledTime;
         int stage = mapGenerator != null ? mapGenerator.CurrentStageLevel : 1;
         string quotaLine = mapGenerator != null ? $"QUOTA  ${mapGenerator.CurrentMapQuota:N0}\n" : "";
+        bool atHospital = mapGenerator != null && mapGenerator.IsHospital; // 病院から再開した
 
         GameAudio.Play(GameSound.StageStart);
-        yield return ShowCard($"STAGE {stage}", stageCardColor, $"{quotaLine}{BuildDebtStatus()}");
+        if (TutorialMode.IsActive)
+        {
+            yield return ShowTutorialCard(false);
+        }
+        else if (atHospital)
+        {
+            if (playerController != null) playerController.ArriveAtHospital();
+            yield return ShowCard(HospitalTitle, stageCardColor, BuildDebtStatus());
+        }
+        else
+        {
+            yield return ShowCard($"STAGE {stage}", stageCardColor, $"{quotaLine}{BuildDebtStatus()}");
+        }
 
         float remainingHold = cardHoldDuration - (Time.unscaledTime - cardStart);
         if (remainingHold > 0f) yield return new WaitForSecondsRealtime(remainingHold);
@@ -178,64 +215,6 @@ public class ResultUIController : MonoBehaviour
         return mapGenerator != null && mapGenerator.HasSpawnLookPoint ? mapGenerator.SpawnLookPoint : fallback;
     }
 
-    /// <summary>
-    /// 暗転用の全画面ブラックイメージと GAME OVER テキストを実行時に生成する
-    /// </summary>
-    private void BuildFaderCanvas()
-    {
-        // 親Canvasの影響を受けないよう、シーンのルートに生成する（シーン破棄時に一緒に消える）
-        GameObject canvasObj = new GameObject("TransitionFaderCanvas", typeof(RectTransform));
-
-        Canvas canvas = canvasObj.AddComponent<Canvas>();
-        canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-        canvas.sortingOrder = FaderSortingOrder;
-
-        GameObject imageObj = new GameObject("FadeImage", typeof(RectTransform));
-        imageObj.transform.SetParent(canvasObj.transform, false);
-        fadeImage = imageObj.AddComponent<Image>();
-        fadeImage.color = new Color(0f, 0f, 0f, 0f);
-        fadeImage.raycastTarget = false;
-        StretchToParent(fadeImage.rectTransform);
-
-        GameObject textObj = new GameObject("GameOverText", typeof(RectTransform));
-        textObj.transform.SetParent(canvasObj.transform, false);
-        gameOverText = textObj.AddComponent<TextMeshProUGUI>();
-        gameOverText.alignment = TextAlignmentOptions.Center;
-        gameOverText.fontSize = GameOverTitleSize;
-        gameOverText.color = new Color(0.85f, 0.05f, 0.05f, 1f);
-        gameOverText.raycastTarget = false;
-        StretchToParent(gameOverText.rectTransform);
-        gameOverText.gameObject.SetActive(false);
-
-        // 借金の進捗表示用テキスト（リザルト中に画面下部へ表示。暗転用キャンバスより手前に出ないよう1つ下の順序にする）
-        GameObject debtCanvasObj = new GameObject("DebtStatusCanvas", typeof(RectTransform));
-        Canvas debtCanvas = debtCanvasObj.AddComponent<Canvas>();
-        debtCanvas.renderMode = RenderMode.ScreenSpaceOverlay;
-        debtCanvas.sortingOrder = FaderSortingOrder - 1;
-
-        GameObject debtTextObj = new GameObject("DebtStatusText", typeof(RectTransform));
-        debtTextObj.transform.SetParent(debtCanvasObj.transform, false);
-        debtStatusText = debtTextObj.AddComponent<TextMeshProUGUI>();
-        debtStatusText.alignment = TextAlignmentOptions.Center;
-        debtStatusText.fontSize = DebtStatusFontSize;
-        debtStatusText.color = new Color(1f, 0.85f, 0.2f, 1f);
-        debtStatusText.raycastTarget = false;
-        RectTransform debtRect = debtStatusText.rectTransform;
-        debtRect.anchorMin = new Vector2(0f, 0.04f);
-        debtRect.anchorMax = new Vector2(1f, 0.16f);
-        debtRect.offsetMin = Vector2.zero;
-        debtRect.offsetMax = Vector2.zero;
-        debtStatusText.gameObject.SetActive(false);
-    }
-
-    private void StretchToParent(RectTransform rect)
-    {
-        rect.anchorMin = Vector2.zero;
-        rect.anchorMax = Vector2.one;
-        rect.offsetMin = Vector2.zero;
-        rect.offsetMax = Vector2.zero;
-    }
-
     private void CacheDefaultUIStates()
     {
         if (stageClearTitleText != null) titleDefaultScale = stageClearTitleText.rectTransform.localScale;
@@ -251,20 +230,35 @@ public class ResultUIController : MonoBehaviour
     /// <summary>
     /// ステージクリア時に DepartureLever から呼び出され、REPO風の段階的リザルト演出を開始する
     /// </summary>
-    public void ShowStageClearResult(int clearedStageLevel, int totalCollectedAssets, int quotaAmount, int surplusMoney)
+    public void ShowStageClearResult(int clearedStageLevel, int totalCollectedAssets, int quotaAmount, int surplusMoney, int shortfall = 0)
     {
+        quotaShortfall = shortfall;
+        // ここから先は無敵で、ポーズは開けない（画面を出すのは、レバーが下まで落ちるのを見せてから）
         isResultShowing = true;
         skipRequested = false;
-        GameAudio.Play(GameSound.StageClear);
-
-        if (resultPanelObj != null)
-        {
-            resultPanelObj.SetActive(true);
-        }
 
         if (playerController != null)
         {
             playerController.SetPauseSanityDrain(true);
+        }
+
+        if (resultSequenceCoroutine != null)
+        {
+            StopCoroutine(resultSequenceCoroutine);
+        }
+        resultSequenceCoroutine = StartCoroutine(
+            OpenResultAfterLever(clearedStageLevel, totalCollectedAssets, quotaAmount, surplusMoney)
+        );
+    }
+
+    private IEnumerator OpenResultAfterLever(int clearedStageLevel, int totalCollectedAssets, int quotaAmount, int surplusMoney)
+    {
+        yield return new WaitForSeconds(leverViewSeconds);
+
+        GameAudio.Play(GameSound.StageClear);
+        if (resultPanelObj != null)
+        {
+            resultPanelObj.SetActive(true);
         }
         if (playerMovement != null)
         {
@@ -275,25 +269,29 @@ public class ResultUIController : MonoBehaviour
             );
         }
 
-        if (resultSequenceCoroutine != null)
-        {
-            StopCoroutine(resultSequenceCoroutine);
-        }
-        resultSequenceCoroutine = StartCoroutine(
-            PlayRepoStyleResultSequence(clearedStageLevel, totalCollectedAssets, quotaAmount, surplusMoney)
-        );
+        yield return PlayRepoStyleResultSequence(clearedStageLevel, totalCollectedAssets, quotaAmount, surplusMoney);
+    }
+
+    /// <summary>クリアの見出し。ノルマ不足のまま出発したときは「?」を付ける</summary>
+    private string ClearTitle(int stageLevel)
+    {
+        return quotaShortfall > 0 ? $"STAGE {stageLevel} CLEAR?" : $"STAGE {stageLevel} CLEAR";
     }
 
     private IEnumerator PlayRepoStyleResultSequence(int clearedStageLevel, int totalCollectedAssets, int quotaAmount, int surplusMoney)
     {
         // 演出開始前に各表示を初期状態（非表示または0）にリセット
         ResetResultUIForSequence();
+        if (instructionSheet != null) instructionSheet.Open(clearedStageLevel, IsDebtCleared());
 
         // --- 1. ステージクリアタイトルをポップ表示 ---
         if (stageClearTitleText != null)
         {
             stageClearTitleText.gameObject.SetActive(true);
-            stageClearTitleText.text = $"STAGE {clearedStageLevel} CLEAR";
+            stageClearTitleText.text = ClearTitle(clearedStageLevel);
+            // ノルマ不足のときは、見出しと回収額を赤で出す
+            stageClearTitleText.color = quotaShortfall > 0 ? shortInkColor : paperInkColor;
+            if (totalCollectedText != null) totalCollectedText.color = quotaShortfall > 0 ? shortInkColor : paperInkColor;
             yield return StartCoroutine(AnimateRectPop(stageClearTitleText.rectTransform, titleDefaultScale, TitlePopDuration));
         }
 
@@ -303,7 +301,7 @@ public class ResultUIController : MonoBehaviour
         if (quotaAmountText != null)
         {
             quotaAmountText.gameObject.SetActive(true);
-            quotaAmountText.text = $"$ {quotaAmount:N0}";
+            quotaAmountText.text = $"${quotaAmount:N0}";
             yield return StartCoroutine(AnimateRectPop(quotaAmountText.rectTransform, quotaTextDefaultScale, TitlePopDuration));
         }
 
@@ -330,14 +328,27 @@ public class ResultUIController : MonoBehaviour
         }
 
         // --- 4.5. 借金の進捗（完済前は残額、完済後は純利益）を表示 ---
-        if (debtStatusText != null)
+        if (instructionSheet != null && instructionSheet.debtText != null)
         {
-            debtStatusText.text = BuildDebtStatus();
-            debtStatusText.gameObject.SetActive(true);
-            yield return StartCoroutine(AnimateRectPop(debtStatusText.rectTransform, Vector3.one, TitlePopDuration));
+            TextMeshProUGUI debt = instructionSheet.debtText;
+            debt.text = $"${DebtAmount():N0}";
+            debt.gameObject.SetActive(true);
+            yield return StartCoroutine(AnimateRectPop(debt.rectTransform, Vector3.one, TitlePopDuration));
         }
 
         yield return WaitSkippable(stepInterval * 0.6f);
+
+        // --- 4.6. 指示書に「完了」か「不足」のハンコを押して、指示を出す ---
+        if (instructionSheet != null) yield return instructionSheet.Judge(quotaShortfall > 0);
+
+        // --- 4.8. 処分通知（全員の画面で同じ長さ） ---
+        // ノルマ割れ：生きている人がそれぞれ罰のハンコを押す／満たした：大きく「処分無し」
+        if (penaltySlot != null)
+        {
+            yield return quotaShortfall > 0
+                ? penaltySlot.Play(clearedStageLevel, playerController)
+                : penaltySlot.PlayNone(playerController);
+        }
 
         // --- 5. ステータスゲージ（体力・正気度・ドーパミン）を滑らかに上昇 ---
         yield return StartCoroutine(AnimateStatusGauges(countUpDuration));
@@ -360,6 +371,12 @@ public class ResultUIController : MonoBehaviour
         // 演出を早送りした場合も、最終結果を確認できるよう、ここでもう一度ボタン待ちに戻す（もう一度押せば次へ）
         skipRequested = false;
         yield return WaitSkippable(autoAdvanceDelay);
+
+        // --- 8. マルチプレイ：そのステージの称号カード ---
+        if (recordCards != null && NetworkSession.Instance != null && NetworkSession.Instance.IsOnline)
+        {
+            yield return recordCards.Play(clearedStageLevel);
+        }
         AdvanceToNextStage();
     }
 
@@ -369,19 +386,19 @@ public class ResultUIController : MonoBehaviour
 
         if (quotaAmountText != null)
         {
-            quotaAmountText.text = "$ 0";
+            quotaAmountText.text = "$0";
             quotaAmountText.gameObject.SetActive(false);
         }
 
         if (totalCollectedText != null)
         {
-            totalCollectedText.text = "$ 0";
+            totalCollectedText.text = "$0";
             totalCollectedText.gameObject.SetActive(false);
         }
 
         if (surplusMoneyText != null)
         {
-            surplusMoneyText.text = "$ 0";
+            surplusMoneyText.text = "$0";
             surplusMoneyText.color = surplusDefaultColor;
             surplusMoneyText.gameObject.SetActive(false);
         }
@@ -392,6 +409,8 @@ public class ResultUIController : MonoBehaviour
 
         if (bodyStatusContainerObj != null) bodyStatusContainerObj.SetActive(false);
         if (debuffSummaryText != null) debuffSummaryText.gameObject.SetActive(false);
+        if (penaltySlot != null) penaltySlot.gameObject.SetActive(false);
+        if (recordCards != null) recordCards.gameObject.SetActive(false);
     }
 
     private IEnumerator AnimateRectPop(RectTransform targetRect, Vector3 baseScale, float duration)
@@ -434,7 +453,7 @@ public class ResultUIController : MonoBehaviour
             float easeOut = 1f - Mathf.Pow(1f - t, EaseOutPower);
 
             int currentVal = Mathf.RoundToInt(Mathf.Lerp(startValue, endValue, easeOut));
-            targetText.text = $"$ {currentVal:N0}";
+            targetText.text = $"${currentVal:N0}";
 
             if (startValue != endValue && elapsed >= nextTick)
             {
@@ -453,7 +472,7 @@ public class ResultUIController : MonoBehaviour
             yield return null;
         }
 
-        targetText.text = $"$ {endValue:N0}";
+        targetText.text = $"${endValue:N0}";
         rect.localScale = baseScale;
         if (useFlashColor)
         {
@@ -498,7 +517,17 @@ public class ResultUIController : MonoBehaviour
     {
         if (!isResultShowing) return;
         isResultShowing = false;
-        resultSequenceCoroutine = StartCoroutine(StageClearTransitionRoutine());
+        resultSequenceCoroutine = StartCoroutine(StageClearTransitionRoutine(false));
+    }
+
+    private const string HospitalTitle = "HOSPITAL";
+
+    /// <summary>病院で出発レバーを引いた：リザルトは出さず、暗転して次のステージへ</summary>
+    public void LeaveHospital()
+    {
+        if (isTransitioning || isResultShowing) return;
+        isTransitioning = true; // レバーが下まで落ちるのを見せる間も、無敵・ポーズ不可
+        resultSequenceCoroutine = StartCoroutine(StageClearTransitionRoutine(true));
     }
 
     // ------------------------------------------------------------------
@@ -508,13 +537,28 @@ public class ResultUIController : MonoBehaviour
     /// <summary>
     /// R.E.P.O.風：暗転 → リザルトを閉じて次マップ生成 → 明転
     /// </summary>
-    private IEnumerator StageClearTransitionRoutine()
+    private IEnumerator StageClearTransitionRoutine(bool fromHospital)
     {
         isTransitioning = true;
 
         // 共通の流れ：暗転 → タイトルカード → （暗転中に処理）→ カードを消す → 明転
         int clearedStage = mapGenerator != null ? mapGenerator.CurrentStageLevel : 1;
         string debtStatus = BuildDebtStatus();
+        bool toHospital = !fromHospital && mapGenerator != null && mapGenerator.VisitsHospitalAfter(clearedStage);
+        // 病院にいる間のレベルは、次のステージの番号になっている
+        string cardTitle = fromHospital ? $"STAGE {clearedStage}" : toHospital ? HospitalTitle : $"STAGE {clearedStage + 1}";
+        string cardSub = fromHospital ? debtStatus : $"{ClearTitle(clearedStage)}\n{debtStatus}";
+
+        if (fromHospital)
+        {
+            if (playerController != null) playerController.SetPauseSanityDrain(true);
+            if (playerMovement != null)
+            {
+                Vector3 pos = playerMovement.transform.position;
+                playerMovement.LockControlAndMoveTo(pos, pos + playerMovement.transform.forward, LockTransitionDuration);
+            }
+            yield return new WaitForSeconds(leverViewSeconds);
+        }
 
         yield return FadeTo(1f, fadeDuration);
 
@@ -522,17 +566,14 @@ public class ResultUIController : MonoBehaviour
         {
             resultPanelObj.SetActive(false);
         }
-        if (debtStatusText != null) debtStatusText.gameObject.SetActive(false);
 
         float cardStart = Time.unscaledTime;
         GameAudio.Play(GameSound.TruckStart, 0.8f); // 次の現場へ向かう
         GameAudio.Play(GameSound.StageStart, 0.8f);
-        yield return ShowCard(
-            $"STAGE {clearedStage + 1}",
-            stageCardColor,
-            $"STAGE {clearedStage} CLEAR\n{debtStatus}");
+        yield return ShowCard(cardTitle, stageCardColor, cardSub);
 
         // 暗転中に次のマップを生成し、操作ロックと正気度減少を再開する
+        if (playerController != null) playerController.ClampMoneyAfterDeparture();
         if (mapGenerator != null)
         {
             mapGenerator.AdvanceToNextLevel();
@@ -552,6 +593,7 @@ public class ResultUIController : MonoBehaviour
         HideCard();
         // 倒れて観戦中だった人は、次のステージのバス（トラック）の中で復活する（マップ生成でバスへ移動済み）
         if (playerController != null) playerController.ReviveIfSpectating();
+        if (playerController != null && mapGenerator != null && mapGenerator.IsHospital) playerController.ArriveAtHospital();
         if (playerMovement != null) playerMovement.UnlockControl();
         if (playerController != null) playerController.SetPauseSanityDrain(false);
 
@@ -559,6 +601,39 @@ public class ResultUIController : MonoBehaviour
 
         isTransitioning = false;
         resultSequenceCoroutine = null;
+    }
+
+    // ------------------------------------------------------------------
+    // シーン推移：チュートリアルの脱出（タイトルへ）
+    // ------------------------------------------------------------------
+
+    /// <summary>チュートリアルで出発レバーを引いた：暗転 → 「チュートリアル完了」→ タイトルへ</summary>
+    public void ShowTutorialClear()
+    {
+        if (isTransitioning) return;
+        StartCoroutine(TutorialClearRoutine());
+    }
+
+    private IEnumerator TutorialClearRoutine()
+    {
+        isTransitioning = true;
+
+        if (playerController != null) playerController.SetPauseSanityDrain(true);
+        if (playerMovement != null)
+        {
+            Vector3 pos = playerMovement.transform.position;
+            playerMovement.LockControlAndMoveTo(pos, pos + playerMovement.transform.forward, LockTransitionDuration);
+        }
+
+        yield return FadeTo(1f, fadeDuration);
+
+        GameAudio.Play(GameSound.TruckStart, 0.8f);
+        yield return ShowTutorialCard(true);
+        yield return new WaitForSecondsRealtime(cardHoldDuration);
+
+        Cursor.lockState = CursorLockMode.None;
+        Cursor.visible = true;
+        SceneManager.LoadScene(titleSceneName);
     }
 
     // ------------------------------------------------------------------
@@ -581,16 +656,25 @@ public class ResultUIController : MonoBehaviour
     {
         if (mapGenerator == null || playerController == null || playerController.PlayerData == null) return "";
 
+        return IsDebtCleared()
+            ? $"DEBT CLEARED   NET PROFIT  ${DebtAmount():N0}"
+            : $"DEBT REMAINING  ${DebtAmount():N0}";
+    }
+
+    private bool IsDebtCleared()
+    {
+        if (mapGenerator == null || playerController == null || playerController.PlayerData == null) return false;
+        return playerController.PlayerData.TotalRepaidDebt >= mapGenerator.TotalDebt;
+    }
+
+    /// <summary>完済前は借金の残り、完済後は借金を除いた純利益</summary>
+    private int DebtAmount()
+    {
+        if (mapGenerator == null || playerController == null || playerController.PlayerData == null) return 0;
+
         int totalDebt = mapGenerator.TotalDebt;
         int repaid = playerController.PlayerData.TotalRepaidDebt;
-
-        if (repaid < totalDebt)
-        {
-            return $"DEBT REMAINING  ${totalDebt - repaid:N0}";
-        }
-
-        int netProfit = repaid - totalDebt + playerController.PlayerMoney;
-        return $"DEBT CLEARED   NET PROFIT  ${netProfit:N0}";
+        return repaid < totalDebt ? totalDebt - repaid : repaid - totalDebt + playerController.PlayerMoney;
     }
 
     private IEnumerator GameOverTransitionRoutine(string deathReason)
@@ -665,31 +749,58 @@ public class ResultUIController : MonoBehaviour
     /// <summary>暗転した画面に、大きなタイトルと小さな補足を出す（クリア・ゲームオーバー共通）。文字は浮かび上がる</summary>
     private IEnumerator ShowCard(string title, Color titleColor, string sub)
     {
-        gameOverText.color = new Color(titleColor.r, titleColor.g, titleColor.b, 0f);
-        gameOverText.text = $"{title}\n<size=40%><color=#CCCCCC>{sub}</color></size>";
-        gameOverText.gameObject.SetActive(true);
+        if (cardText == null) yield break;
+
+        cardText.color = new Color(titleColor.r, titleColor.g, titleColor.b, 0f);
+        cardText.text = $"{title}\n<size=40%><color=#CCCCCC>{sub}</color></size>";
+        cardText.gameObject.SetActive(true);
 
         float elapsed = 0f;
         while (elapsed < cardTextFadeDuration)
         {
             elapsed += Time.unscaledDeltaTime;
-            Color c = gameOverText.color;
+            Color c = cardText.color;
             c.a = Mathf.Clamp01(elapsed / cardTextFadeDuration);
-            gameOverText.color = c;
+            cardText.color = c;
             yield return null;
         }
-        Color done = gameOverText.color;
+        Color done = cardText.color;
         done.a = 1f;
-        gameOverText.color = done;
+        cardText.color = done;
+    }
+
+    private GameObject tutorialCard; // 出しているチュートリアルのカード
+
+    /// <summary>チュートリアルのカード（開始 / 完了）は、シーンに置いてある物（TutorialCards）を浮かび上がらせる</summary>
+    private IEnumerator ShowTutorialCard(bool cleared)
+    {
+        TutorialController tutorial = FindAnyObjectByType<TutorialController>();
+        CanvasGroup card = tutorial == null ? null : cleared ? tutorial.clearCard : tutorial.startCard;
+        if (card == null) yield break;
+
+        tutorialCard = card.gameObject;
+        card.alpha = 0f;
+        tutorialCard.SetActive(true);
+
+        float elapsed = 0f;
+        while (elapsed < cardTextFadeDuration)
+        {
+            elapsed += Time.unscaledDeltaTime;
+            card.alpha = Mathf.Clamp01(elapsed / cardTextFadeDuration);
+            yield return null;
+        }
+        card.alpha = 1f;
     }
 
     private void HideCard()
     {
-        if (gameOverText != null) gameOverText.gameObject.SetActive(false);
+        if (cardText != null) cardText.gameObject.SetActive(false);
+        if (tutorialCard != null) tutorialCard.SetActive(false);
     }
 
     private IEnumerator FadeTo(float targetAlpha, float duration)
     {
+        if (fadeImage == null) yield break;
         float startAlpha = fadeImage.color.a;
         fadeImage.raycastTarget = true;
 
@@ -707,6 +818,7 @@ public class ResultUIController : MonoBehaviour
 
     private void SetFadeAlpha(float alpha)
     {
+        if (fadeImage == null) return;
         Color c = fadeImage.color;
         c.a = alpha;
         fadeImage.color = c;

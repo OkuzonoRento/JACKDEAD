@@ -73,9 +73,9 @@ public static class TitleLightBake
                 Debug.Log("[TitleLightBake] スロット台をプレハブから置き直しました。");
             }
             bool baked = machine.transform.Find("EerieSpotPivot") != null;
-            if (baked && !force && !restored) return;
+            if (baked && title != null && !force && !restored) return;
 
-            // 1. TitleSlotMachine をシーンに置く（実行時の自動生成をやめる）
+            // 1. TitleSlotMachine をシーンに置く
             if (title == null)
             {
                 GameObject go = new GameObject("TitleSlotMachine");
@@ -86,10 +86,10 @@ public static class TitleLightBake
             if (!title.eerieLight) return;
 
             // 2. 周りを暗くする（再実行で二重に暗くならないよう、まだ反映していないときだけ）
-            title.DimSceneLights(); // 反映済みなら何もしない（二重に暗くならない）
+            DimSceneLights(title, scene);
 
             // 3. スポットと赤い光を作る
-            title.BuildLightsInScene();
+            BuildLights(title, machine);
 
             // 4. タイトルの飾り用に、ボタンとゲーム用の文字を切る（実行時の PrepareForTitle と同じ）
             foreach (SlotButtonInteractable b in machine.GetComponentsInChildren<SlotButtonInteractable>(true))
@@ -106,5 +106,82 @@ public static class TitleLightBake
         {
             if (!wasLoaded) EditorSceneManager.CloseScene(scene, true);
         }
+    }
+
+    /// <summary>周りの明るさ（このシーンのディレクショナルライトと、環境光）を落とす</summary>
+    private static void DimSceneLights(TitleSlotMachine title, Scene scene)
+    {
+        if (title.sceneDimmed) return;
+        title.sceneDimmed = true;
+        // すでに暗くなっている（環境光が目標以下）ときは、重ねて暗くしない
+        if (RenderSettings.ambientIntensity <= title.surroundingBrightness + 0.05f) return;
+        foreach (GameObject root in scene.GetRootGameObjects())
+        {
+            foreach (Light l in root.GetComponentsInChildren<Light>(true))
+            {
+                if (l.type == LightType.Directional) l.intensity *= title.surroundingBrightness;
+            }
+        }
+        RenderSettings.ambientIntensity *= title.surroundingBrightness;
+    }
+
+    /// <summary>台のまわりに、スポットライトと背後の赤い光をシーンのオブジェクトとして作る</summary>
+    private static void BuildLights(TitleSlotMachine title, SlotMachineController machine)
+    {
+        foreach (string n in new[] { "EerieSpotPivot", "EerieRim" })
+        {
+            Transform old = machine.transform.Find(n);
+            if (old != null) Object.DestroyImmediate(old.gameObject);
+        }
+
+        Bounds b = MachineBounds(machine);
+        Vector3 center = b.center;
+
+        Camera cam = Camera.main;
+        Vector3 toCam = cam != null ? cam.transform.position - center : Vector3.back;
+        toCam.y = 0f;
+        toCam = toCam.sqrMagnitude > 0.0001f ? toCam.normalized : Vector3.back;
+
+        // 1. 真上のやや手前から吊り下げ照明のように照らす、冷たいスポットライト
+        Transform pivot = new GameObject("EerieSpotPivot").transform;
+        SceneManager.MoveGameObjectToScene(pivot.gameObject, machine.gameObject.scene);
+        pivot.SetParent(machine.transform, true);
+        pivot.position = new Vector3(center.x, b.max.y + title.spotHeight, center.z) + toCam * 0.6f;
+        pivot.rotation = Quaternion.LookRotation(center - pivot.position);
+
+        Light spot = new GameObject("EerieSpot").AddComponent<Light>();
+        spot.transform.SetParent(pivot, false);
+        spot.type = LightType.Spot;
+        spot.color = title.spotColor;
+        spot.range = title.spotHeight + b.size.y + 4f;
+        spot.spotAngle = title.spotAngle;
+        spot.innerSpotAngle = title.spotAngle * 0.35f;
+        spot.intensity = title.spotIntensity;
+        spot.shadows = LightShadows.Soft;
+
+        // 2. 台の背後から輪郭を赤く縁取る光
+        Light rim = new GameObject("EerieRim").AddComponent<Light>();
+        SceneManager.MoveGameObjectToScene(rim.gameObject, machine.gameObject.scene);
+        rim.transform.SetParent(machine.transform, true);
+        rim.transform.position = center - toCam * (b.extents.magnitude + 0.5f) + Vector3.up * (b.extents.y * 0.2f);
+        rim.type = LightType.Point;
+        rim.color = title.rimColor;
+        rim.range = b.extents.magnitude * 3.5f + 2f;
+        rim.intensity = title.rimIntensity;
+        rim.shadows = LightShadows.None;
+    }
+
+    private static Bounds MachineBounds(SlotMachineController machine)
+    {
+        Bounds bounds = new Bounds(machine.transform.position, Vector3.zero);
+        bool found = false;
+        foreach (Renderer r in machine.GetComponentsInChildren<Renderer>())
+        {
+            if (!r.enabled || !r.gameObject.activeInHierarchy) continue;
+            if (r is ParticleSystemRenderer) continue;
+            if (!found) { bounds = r.bounds; found = true; }
+            else bounds.Encapsulate(r.bounds);
+        }
+        return bounds;
     }
 }

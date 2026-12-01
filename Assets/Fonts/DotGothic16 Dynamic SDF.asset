@@ -126,7 +126,17 @@ MonoBehaviour:
     m_Height: 1023
   m_FontFeatureTable:
     m_MultipleSubstitutionRecords: []
-    m_LigatureSubstitutionRecords: []
+    m_LigatureSubstitutionRecords:
+    - m_ComponentGlyphIDs: 35000000260000002d000000
+      m_LigatureGlyphID: 7492
+    - m_ComponentGlyphIDs: 35000000460000004d000000
+      m_LigatureGlyphID: 7922
+    - m_ComponentGlyphIDs: 3500000023000000
+      m_LigatureGlyphID: 8146
+    - m_ComponentGlyphIDs: 2900000031000000
+      m_LigatureGlyphID: 7902
+    - m_ComponentGlyphIDs: 290000005b000000
+      m_LigatureGlyphID: 7903
     m_GlyphPairAdjustmentRecords: []
     m_MarkToBaseAdjustmentRecords: []
     m_MarkToMarkAdjustmentRecords: []
@@ -225,9 +235,9 @@ Material:
     - _OutlineSoftness: 0
     - _OutlineWidth: 0
     - _PerspectiveFilter: 0.875
-    - _ScaleRatioA: 1
+    - _ScaleRatioA: 0.9
     - _ScaleRatioB: 1
-    - _ScaleRatioC: 1
+    - _ScaleRatioC: 0.73125
     - _ScaleX: 1
     - _ScaleY: 1
     - _ShaderFlags: 0

@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Reflection;
+using UnityEditor;
 using UnityEngine;
 using Object = UnityEngine.Object;
 
@@ -71,14 +71,11 @@ public class PVSlotWin
             stars.Add(star);
         }
 
-        Shader coinShader = Resources.Load<Shader>("Shaders/SlotCoin");
-        MethodInfo build = typeof(SlotWinEffects).GetMethod("BuildCoinMesh", BindingFlags.Static | BindingFlags.NonPublic);
-        if (coinShader != null && build != null)
+        // 板とコインの形と材質は、ゲームの台のプレハブと同じ物（SceneDisplayBuilder が作る）
+        Mesh mesh = AssetDatabase.LoadAssetAtPath<Mesh>("Assets/Effects/SlotCoin.asset");
+        Material material = AssetDatabase.LoadAssetAtPath<Material>("Assets/Effects/SlotCoin.mat");
+        if (mesh != null && material != null)
         {
-            Mesh mesh = (Mesh)build.Invoke(null, new object[] { 8, 0.16f });
-            Material material = new Material(coinShader);
-            owned.Add(mesh);
-            owned.Add(material);
             for (int i = 0; i < 100; i++)
             {
                 GameObject coin = new GameObject("Coin");
@@ -100,8 +97,16 @@ public class PVSlotWin
 
     private SlotPixelQuad Quad(string name, int order)
     {
-        SlotPixelQuad quad = SlotPixelQuad.Create(root, name);
-        if (quad == null) throw new Exception("スロットの演出のシェーダーが使えません。");
+        GameObject obj = new GameObject(name);
+        obj.transform.SetParent(root, false);
+        obj.AddComponent<MeshFilter>().sharedMesh = AssetDatabase.LoadAssetAtPath<Mesh>("Assets/Effects/SlotPixelQuad.asset");
+        MeshRenderer renderer = obj.AddComponent<MeshRenderer>();
+        renderer.sharedMaterial = AssetDatabase.LoadAssetAtPath<Material>("Assets/Effects/SlotPixel.mat");
+        renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        renderer.receiveShadows = false;
+
+        SlotPixelQuad quad = SlotPixelQuad.Wrap(renderer);
+        if (quad == null) throw new Exception("スロットの演出の部品（Assets/Effects）かシェーダーが使えません。");
         quad.Order = order;
         owned.Add(quad.transform.GetComponent<MeshRenderer>().sharedMaterial);
         return quad;

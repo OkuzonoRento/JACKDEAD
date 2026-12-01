@@ -3,6 +3,7 @@ using UnityEngine;
 /// <summary>
 /// 吹き飛ばされたときの動き（R.E.P.O. のタンブル）。
 /// 爆風などで吹き飛ばされると、体が物理で動くボールになって、跳ねて転がる。体は操作できないが、視点（カメラの向き）はマウスで自由に動かせる。
+/// 床に触れている間は、人の体のように強い摩擦がかかって、すぐに勢いがなくなる（球のまま転がり続けない）。
 /// 勢いがなくなって止まったら、起き上がって（視点がゆっくり立ち直る）、操作が戻る。
 /// PlayerMovement.Launch から呼ばれる（爆風・敵の攻撃など、吹き飛ばしはすべてここを通る）。
 /// ・体は別の Rigidbody（球）。プレイヤー本体（CharacterController）は、この間その位置に追従させる
@@ -19,10 +20,15 @@ public class PlayerTumble : MonoBehaviour
     [Header("体（物理）")]
     public float radius = 0.4f;
     public float mass = 1f;
-    [Range(0f, 1f), Tooltip("跳ねやすさ")] public float bounciness = 0.45f;
+    [Range(0f, 1f), Tooltip("跳ねやすさ")] public float bounciness = 0.25f;
     [Range(0f, 1f), Tooltip("転がるときの摩擦")] public float friction = 0.6f;
     [Tooltip("空気抵抗")] public float linearDamping = 0.15f;
     [Tooltip("回転の減衰")] public float angularDamping = 0.5f;
+
+    [Header("床に触れている間の摩擦")]
+    [Min(0f), Tooltip("水平の速さを、毎秒この量だけ落とす（m/s²）")] public float groundDeceleration = 9f;
+    [Min(0f), Tooltip("速いほど強くかかる抵抗（大きいほど、早く止まる）")] public float groundDrag = 2f;
+    [Min(0f), Tooltip("回転を止める強さ（大きいほど、早く回らなくなる）")] public float groundSpinDrag = 8f;
 
     [Header("止まるまで・起き上がり")]
     [Tooltip("最低でもこの時間は転がる（秒）")] public float minTumbleSeconds = 0.9f;
@@ -118,6 +124,8 @@ public class PlayerTumble : MonoBehaviour
             frictionCombine = PhysicsMaterialCombine.Average
         };
         bodyCollider.material = mat;
+        // 仲間や敵の体に重なると、壁の向こうへ弾き出されるので、転がる体はすり抜ける
+        CharacterSeparation.IgnoreBodies(bodyCollider);
 
         body = go.AddComponent<Rigidbody>();
         body.mass = mass;
@@ -137,8 +145,21 @@ public class PlayerTumble : MonoBehaviour
     {
         if (phase != Phase.Tumble || body == null) return;
 
+        CharacterSeparation.IgnoreBodies(bodyCollider); // 転がっている間に現れた仲間・敵も、すり抜ける
+
         Vector3 v = body.linearVelocity;
-        if (v.magnitude > MaxBodySpeed) body.linearVelocity = v.normalized * MaxBodySpeed;
+        if (v.magnitude > MaxBodySpeed) v = v.normalized * MaxBodySpeed;
+
+        // 床に触れている間は摩擦で勢いを落とす（球は、物理の摩擦だけでは転がり続ける）
+        if (IsBodyGrounded())
+        {
+            float dt = Time.fixedDeltaTime;
+            Vector3 flat = new Vector3(v.x, 0f, v.z) * Mathf.Exp(-groundDrag * dt);
+            flat = Vector3.MoveTowards(flat, Vector3.zero, groundDeceleration * dt);
+            v = new Vector3(flat.x, v.y, flat.z);
+            body.angularVelocity *= Mathf.Exp(-groundSpinDrag * dt);
+        }
+        body.linearVelocity = v;
 
         // 体の中心が、前の位置との間にある壁や床を通り抜けていたら、通り抜ける前の位置へ戻す
         if (IsBlocked(clearCenter, body.position))

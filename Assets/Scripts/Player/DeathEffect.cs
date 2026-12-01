@@ -14,7 +14,7 @@ using UnityEngine.UI;
 /// 画面の部品（赤い色味・黒いフェード・文字）は、ゲームシーンの Hierarchy にある「DeathEffectUI」に置いてある
 /// （作成: メニュー JackDead/Game/死亡演出UIをシーンに作成）。このスクリプトは、それを動かすだけ。
 /// 倒れたあと:
-///   ・マルチで観戦に入る（final = false）: 崩れ落ちてから観戦のカメラへ切り替わる。復活するまで、うっすら赤く色が抜けたまま
+///   ・マルチで観戦に入る（final = false）: 崩れ落ちてから観戦のカメラへ切り替わる。切り替わったあとは、ふだんの色に戻る
 ///   ・最後の1人／ソロ（final = true）: 崩れ落ちたあと onComplete でゲームオーバー演出へ進む
 /// </summary>
 [DefaultExecutionOrder(1000)]
@@ -37,7 +37,6 @@ public class DeathEffect : MonoBehaviour
     [Header("色・暗さ")]
     [Range(0f, 1f)] public float flashAlpha = 0.65f;
     [Range(0f, 1f)] public float deadTintAlpha = 0.35f;
-    [Range(0f, 1f)] public float spectateTintAlpha = 0.16f;
     [Tooltip("倒れたときの彩度（-100 でモノクロ）")] public float deadSaturation = -85f;
     [Range(0f, 1f)] public float deadVignette = 0.6f;
 
@@ -67,6 +66,9 @@ public class DeathEffect : MonoBehaviour
     private float rollSign = 1f;
 
     public bool IsPlaying { get; private set; }
+
+    /// <summary>崩れ落ちる姿勢でカメラを動かしている間は true（この間、観戦のカメラは動かさない）</summary>
+    public bool HoldsCamera => camActive;
 
     /// <summary>倒れた演出を始める。final = true なら、崩れ落ちたあとに onComplete を呼ぶ（その後も姿勢は保つ）</summary>
     public void Play(string deathReason, bool final, System.Action onComplete)
@@ -180,7 +182,7 @@ public class DeathEffect : MonoBehaviour
             yield break;
         }
 
-        // 観戦へ：一瞬暗転して、観戦のカメラへ切り替える。倒れている間は、うっすら赤く色が抜けたまま
+        // 観戦へ：一瞬暗転して、観戦のカメラへ切り替える
         float fadeIn = 0f;
         while (fadeIn < 0.25f)
         {
@@ -197,8 +199,9 @@ public class DeathEffect : MonoBehaviour
             fadeOut += Time.unscaledDeltaTime;
             float k = Mathf.Clamp01(fadeOut / 0.5f);
             SetAlpha(fade, 1f - k);
-            SetAlpha(tint, Mathf.Lerp(deadTintAlpha, spectateTintAlpha, k));
-            SetPost(Mathf.Lerp(1f, 0.6f, k));
+            // 観戦中の画面は、生きている人と同じ見え方にする（赤み・色抜け・周りの暗さは残さない）
+            SetAlpha(tint, Mathf.Lerp(deadTintAlpha, 0f, k));
+            SetPost(1f - k);
             yield return null;
         }
         IsPlaying = false;
@@ -223,10 +226,10 @@ public class DeathEffect : MonoBehaviour
         Transform ct = cam.transform;
         float b = camBlend;
 
-        // ふだんの姿勢（いまの操作・しゃがみの結果）から、崩れ落ちた姿勢へ。ふだんの位置は、毎フレームの値を基準にする
-        Vector3 basePos = ct.localPosition;
+        // 倒れた瞬間の自分の目の位置から、崩れ落ちた姿勢へ。いまのカメラの値は基準にしない
+        // （前のフレームの揺れが積み重なったり、観戦のカメラの位置を引き継いだりしないように）
         Vector3 targetPos = new Vector3(startPos.x, Mathf.Max(0.35f, startPos.y - dropHeight), startPos.z);
-        Vector3 pos = Vector3.Lerp(new Vector3(basePos.x, startPos.y, basePos.z), targetPos, b);
+        Vector3 pos = Vector3.Lerp(startPos, targetPos, b);
 
         Quaternion target = Quaternion.Euler(-lookUpDegrees, 0f, rollDegrees * rollSign);
         Quaternion rot = Quaternion.Slerp(startRot, target, b);

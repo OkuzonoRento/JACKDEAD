@@ -12,6 +12,8 @@ public class PlayerDataAsset : ScriptableObject
     public ItemDataAsset[] Inventory = new ItemDataAsset[3];
     [Tooltip("持っている物の、1個ずつの売値（Inventory と同じ順。0 = 基準の価格）")]
     public int[] InventoryValues = new int[3];
+    [Tooltip("体の状態（人体賭博で失った部位。BodyCode の形。0 = 全部そろっている）")]
+    public int Body = 0;
 
     [Header("所持金・進行データ設定")]
     [Min(0), Tooltip("プレイヤーの現在の所持金")]

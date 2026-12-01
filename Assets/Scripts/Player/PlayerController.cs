@@ -21,11 +21,15 @@ public class PlayerController : MonoBehaviour
     private float heavyThrowWeight = 8f;
     [SerializeField, Tooltip("投げたスクラップがぶつかったときの決まり")]
     private ThrowImpactSettings throwImpact = new ThrowImpactSettings();
+    /// <summary>スクラップの傷みと、投げて当てたときの決まり</summary>
+    public ThrowImpactSettings ThrowImpact => throwImpact;
 
     [Header("正気度・クリア時回復設定")]
     [SerializeField, Tooltip("1秒あたりの基本正気度減少量")]
     private float sanityDrainPerSecond = 0.15f;
-    [SerializeField, Tooltip("各マップクリア時に回復する正気度（Sanity）の量")]
+    [SerializeField, Tooltip("出発のとき生きていた人が、次のステージで回復する体力の量")]
+    private float healthRecoveryOnClear = 20f;
+    [SerializeField, Tooltip("出発のとき生きていた人が、次のステージで回復する正気度（Sanity）の量")]
     private float sanityRecoveryOnClear = 20f;
 
     [Header("落下死設定")]
@@ -47,11 +51,11 @@ public class PlayerController : MonoBehaviour
     private float chaseSanityDrainMultiplier = 3f;
     [SerializeField, Tooltip("この距離以内で気づいている敵がいれば、追われているとみなす（m）")]
     private float chaseDetectRadius = 25f;
-    [SerializeField, Range(0f, 1f), Tooltip("正気度がこの割合を下回ると、デバフが始まる（0 になるほど強くなる）")]
-    private float lowSanityThreshold = 0.5f;
-    [SerializeField, Min(0f), Tooltip("正気度が 0 のときの、スロットの掛け金の上乗せ（1 = 2倍。配当は変わらない）")]
+    [SerializeField, Range(0f, 1f), Tooltip("正気度がこの割合以下になると、デバフが一気にかかる")]
+    private float lowSanityThreshold = 0.3f;
+    [SerializeField, Min(0f), Tooltip("デバフ中の、スロットの掛け金の上乗せ（1 = 2倍。配当は変わらない）")]
     private float betPenaltyAtZeroSanity = 1f;
-    [SerializeField, Min(0f), Tooltip("正気度が 0 のときの、スタミナの消費の上乗せ（1 = 2倍）")]
+    [SerializeField, Min(0f), Tooltip("デバフ中の、スタミナの消費の上乗せ（1 = 2倍）")]
     private float staminaPenaltyAtZeroSanity = 1f;
     [SerializeField, Min(0f), Tooltip("ギャンブルに勝ったときに増えるドーパミン（出目の倍率 1 につき）。例：6 なら、×7 の目で 42、×1.5 の目で 9")]
     private float dopaminePerSymbolMultiplier = 6f;
@@ -61,6 +65,11 @@ public class PlayerController : MonoBehaviour
     private float dopamineBuffThreshold = 0.5f;
     [SerializeField, Min(1f), Tooltip("ドーパミンのバフ中の、獲得額の倍率")]
     private float dopamineBuffPayoutMultiplier = 1.25f;
+
+    // 最後にダメージを与えた味方（いなければ -1）。吹き飛ばされて落ちたときも、その人にやられた扱いにする
+    private long lastAttackerId = -1;
+    private float lastAttackedAt;
+    private const float BlownFallSeconds = 8f;
 
     private bool pauseSanityDrain = false;
     private bool statusInitialized = false;
@@ -138,10 +147,17 @@ public class PlayerController : MonoBehaviour
     }
 
     /// <summary>ダメージを受ける（敵のBox・爆発など）。体力が0になれば CheckGameOver が処理する</summary>
-    public void TakeDamage(float amount, string reason = "")
+    /// <param name="attackerId">味方の爆発などでダメージを与えた人の席番号（敵やそれ以外は -1）</param>
+    public void TakeDamage(float amount, string reason = "", long attackerId = -1)
     {
         if (amount <= 0f || IsDown || !statusInitialized || IsInvulnerable()) return;
+        StageRecords.AddDamage(Mathf.Min(amount, _health));
         _health = Mathf.Max(0f, _health - amount);
+
+        // 味方にやられたかを覚える（自分の爆弾は数えない）
+        lastAttackerId = attackerId >= 0 && attackerId != GameplaySync.LocalSeat ? attackerId : -1;
+        lastAttackedAt = Time.time;
+        if (_health <= 0f && lastAttackerId >= 0) StageRecords.SetKilledBy(lastAttackerId);
         Debug.Log($"[ダメージ] {reason} {amount:0.#} → 体力 {_health:0}/{_maxHealth:0}");
         Damaged?.Invoke();
         DamageTaken?.Invoke(amount);
@@ -186,7 +202,7 @@ public class PlayerController : MonoBehaviour
 
             Vector3 center = transform.position + Vector3.up;
             GameplaySync.NotifyExplosion(center, radius, damage);
-            BombBox.ExplodeAt(center, radius, damage);
+            BombBox.ExplodeAt(center, radius, damage, GameplaySync.LocalSeat);
         }
     }
 
@@ -219,8 +235,66 @@ public class PlayerController : MonoBehaviour
     public float MaxDopamine => _maxDopamine;
     public float MaxStamina => _maxStamina;
 
+    private PlayerBody body;
+
+    /// <summary>体の状態（人体賭博で失った部位）</summary>
+    public PlayerBody Body
+    {
+        get
+        {
+            if (body == null)
+            {
+                body = GetComponent<PlayerBody>();
+                if (body == null) body = gameObject.AddComponent<PlayerBody>();
+            }
+            return body;
+        }
+    }
+
+    /// <summary>使える持ち物の枠の数（腕を失うと減る）</summary>
+    public int UsableSlots => Mathf.Min(Body.UsableSlots, Inventory.Length);
+
+    private void OnBodyChanged()
+    {
+        if (PlayerData != null) PlayerData.Body = Body.Code;
+        FitInventoryToArms();
+    }
+
+    /// <summary>腕を失って使えなくなった枠の物は、空いている枠へ移す。空きがなければ足元に落とす</summary>
+    private void FitInventoryToArms()
+    {
+        if (!statusInitialized) return;
+        int usable = UsableSlots;
+        for (int from = usable; from < Inventory.Length; from++)
+        {
+            if (Inventory[from] == null) continue;
+
+            int to = -1;
+            for (int i = 0; i < usable && to < 0; i++)
+                if (Inventory[i] == null) to = i;
+
+            if (to >= 0)
+            {
+                Inventory[to] = Inventory[from];
+                heldValue[to] = heldValue[from];
+                heldFuse[to] = heldFuse[from];
+                heldFuseActive[to] = heldFuseActive[from];
+                Inventory[from] = null;
+                heldFuseActive[from] = false;
+                SaveInventoryToData();
+            }
+            else
+            {
+                Vector3 spot = transform.position + Vector3.up * 1.0f + transform.forward * 0.7f;
+                SpawnDroppedItem(from, spot, transform.forward * 1.5f + Vector3.up);
+            }
+        }
+        if (selectedSlotIndex >= usable) selectedSlotIndex = usable - 1;
+    }
+
     private void Awake()
     {
+        Body.Changed += OnBodyChanged;
         if (playerInputActions != null)
         {
             var map = playerInputActions.FindActionMap("Player");
@@ -247,6 +321,7 @@ public class PlayerController : MonoBehaviour
 
     private void Start()
     {
+        StageRecords.ResetAll(); // ゲーム画面に入った：前に数えた記録は消す
         StatusSetUp();
     }
 
@@ -305,6 +380,9 @@ public class PlayerController : MonoBehaviour
 
             statusInitialized = true;
             ApplyPendingSavedStats();
+
+            Body.SetCode(PlayerData.Body);
+            FitInventoryToArms();
         }
     }
 
@@ -316,17 +394,46 @@ public class PlayerController : MonoBehaviour
             lastSafePosition = transform.position;
         }
 
-        if (!pauseSanityDrain)
+        bool chased = !isSpectating && statusInitialized && EnemyBrain.IsChasedNear(transform.position, chaseDetectRadius);
+        if (chased && !pauseSanityDrain) StageRecords.AddChased(Time.deltaTime);
+
+        // トラックの中と病院にいる間は、時間では減らない（先に減るドーパミンも減らない）
+        if (!pauseSanityDrain && !IsInsideTruck() && !IsAtHospital())
         {
             float drain = sanityDrainPerSecond;
             // 敵に追われている間は、正気度がさらに速く減る
-            if (!isSpectating && statusInitialized && EnemyBrain.IsChasedNear(transform.position, chaseDetectRadius))
-                drain *= chaseSanityDrainMultiplier;
+            if (chased) drain *= chaseSanityDrainMultiplier;
+            // 目や耳を失っている（直した）と、速く減る
+            drain *= Body.SanityDrainScale;
             ConsumeSanity(Time.deltaTime * drain);
         }
         HandleSlotSelectionInput();
         TickHeldBombs();
         CheckGameOver();
+    }
+
+    /// <summary>病院に寄っている</summary>
+    public bool IsAtHospital()
+    {
+        if (priceSource == null) priceSource = FindAnyObjectByType<MapGenerator>();
+        return priceSource != null && priceSource.IsHospital;
+    }
+
+    /// <summary>病院に着いた：正気度が無料で少し回復する</summary>
+    public void ArriveAtHospital()
+    {
+        HospitalRules rules = HospitalRules.Instance;
+        if (rules != null && !IsDown) RestoreSanity(rules.SanityRecovery);
+    }
+
+    private DisplayTextManager truck;
+
+    /// <summary>トラックの中にいるか</summary>
+    public bool IsInsideTruck()
+    {
+        // マップを作り直すと、トラックも作り直される（前の物は破棄されて null になる）
+        if (truck == null) truck = FindAnyObjectByType<DisplayTextManager>();
+        return truck != null && truck.IsInsideTruck(transform.position);
     }
 
     public void SetPauseSanityDrain(bool pause)
@@ -348,6 +455,7 @@ public class PlayerController : MonoBehaviour
             if (IsInvulnerable()) return;
 
             // マップの外へ落下した場合は即死
+            if (lastAttackerId >= 0 && Time.time - lastAttackedAt <= BlownFallSeconds) StageRecords.SetKilledBy(lastAttackerId);
             _health = 0f;
             deathReason = "FELL TO DEATH";
         }
@@ -360,11 +468,34 @@ public class PlayerController : MonoBehaviour
             return;
         }
 
+        Die(deathReason);
+    }
+
+    /// <summary>出発のカウントダウンまでにトラックへ乗れなかった（マルチプレイのみ）：その場に残されて倒れる</summary>
+    public void DieLeftBehind()
+    {
+        if (IsDown || !statusInitialized) return;
+        _health = 0f;
+        StageRecords.MarkLeftBehind();
+        Damaged?.Invoke(); // スロットを回している途中なら中止する
+        Die("LEFT BEHIND");
+    }
+
+    /// <summary>倒れる。マルチプレイで他に生きている人がいれば観戦、いなければゲームオーバー</summary>
+    private void Die(string deathReason)
+    {
         // 原因の確認用（体力・正気度・位置）。何も食らっていないのに終了した、というときはこのログで原因が分かる
         Debug.Log($"[死亡判定] {deathReason} / 体力 {_health:0} / 正気度 {_sanity:0} / 位置 {transform.position}");
 
         // 吹き飛ばされて転がっている最中に倒れたら、転がりをやめる
         CancelTumble();
+
+        // チュートリアルでは、ゲームオーバーにせず、トラックへ戻して続ける
+        if (TutorialMode.IsActive)
+        {
+            ReturnToTruckInTutorial(deathReason == "FELL TO DEATH");
+            return;
+        }
 
         // ゲームオーバーの条件は体力 0（と落下）だけ。正気度が 0 でも死なず、デバフ（掛け金・スタミナ）が強くなるだけ。
         // マルチプレイで他に生きている人がいれば、ゲームオーバーにはならず観戦に回る（次のステージで復活）。全員が倒れたときだけゲームオーバー
@@ -389,6 +520,17 @@ public class PlayerController : MonoBehaviour
         {
             BeginGameOverFlow(deathReason);
         }
+    }
+
+    /// <summary>チュートリアルで倒れた・落ちたとき：体力を戻してトラックへ置き直す（落下では持ち物は壊れる）</summary>
+    private void ReturnToTruckInTutorial(bool fell)
+    {
+        if (fell) BreakAllItems();
+        _health = _maxHealth;
+
+        PlayerMovement movement = GetComponent<PlayerMovement>();
+        if (movement != null) movement.ClearImpairments();
+        MoveToSpawnPoint();
     }
 
     /// <summary>ゲームオーバー演出とタイトルへのシーン推移は ResultUIController が担当する</summary>
@@ -445,6 +587,11 @@ public class PlayerController : MonoBehaviour
         return true;
     }
 
+    /// <summary>倒れた人が復活するときの体力</summary>
+    public float ReviveHealth => Mathf.Max(1f, _maxHealth * (1f - reviveHealthLossRate));
+    /// <summary>倒れた人が復活するときの正気度</summary>
+    public float ReviveSanity => Mathf.Max(1f, _maxSanity * (1f - reviveSanityLossRate));
+
     /// <summary>
     /// 倒れて観戦中なら復活させる。ステージクリア後の次のステージで、プレイヤーがバス（トラック）へ移された直後に呼ぶ。
     /// 最大体力・最大正気度は変えず、現在の体力・正気度だけが減った状態で復活する
@@ -462,8 +609,8 @@ public class PlayerController : MonoBehaviour
             spectator = null;
         }
 
-        _health = Mathf.Max(1f, _maxHealth * (1f - reviveHealthLossRate));
-        _sanity = Mathf.Max(1f, _maxSanity * (1f - reviveSanityLossRate));
+        _health = ReviveHealth;
+        _sanity = ReviveSanity;
 
         isSpectating = false;
         pauseSanityDrain = false;
@@ -548,6 +695,7 @@ public class PlayerController : MonoBehaviour
             PlayerData.CurrentStageLevel = 1;
             PlayerData.TotalRepaidDebt = 0;
             PlayerData.Inventory = new ItemDataAsset[3];
+            PlayerData.Body = 0;
         }
 
         for (int i = 0; i < Inventory.Length; i++)
@@ -581,13 +729,14 @@ public class PlayerController : MonoBehaviour
 
     private void HandleSlotSelectionInput()
     {
-        if (PauseMenu.IsOpen || isSpectating) return;
+        if (PauseMenu.IsOpen || isSpectating || WorldScreen.IsOpen) return;
 
         if (slot1Action != null && slot1Action.triggered) SelectSlot(0);
         if (slot2Action != null && slot2Action.triggered) SelectSlot(1);
         if (slot3Action != null && slot3Action.triggered) SelectSlot(2);
-        if (slotPrevAction != null && slotPrevAction.triggered) SelectSlot((selectedSlotIndex - 1 + Inventory.Length) % Inventory.Length);
-        if (slotNextAction != null && slotNextAction.triggered) SelectSlot((selectedSlotIndex + 1) % Inventory.Length);
+        int usable = UsableSlots;
+        if (slotPrevAction != null && slotPrevAction.triggered) SelectSlot((selectedSlotIndex - 1 + usable) % usable);
+        if (slotNextAction != null && slotNextAction.triggered) SelectSlot((selectedSlotIndex + 1) % usable);
 
         Mouse mouse = Mouse.current;
         if (mouse != null)
@@ -595,12 +744,12 @@ public class PlayerController : MonoBehaviour
             float scrollValue = mouse.scroll.ReadValue().y;
             if (scrollValue > 0f)
             {
-                int nextSlot = (selectedSlotIndex - 1 + Inventory.Length) % Inventory.Length;
+                int nextSlot = (selectedSlotIndex - 1 + usable) % usable;
                 SelectSlot(nextSlot);
             }
             else if (scrollValue < 0f)
             {
-                int nextSlot = (selectedSlotIndex + 1) % Inventory.Length;
+                int nextSlot = (selectedSlotIndex + 1) % usable;
                 SelectSlot(nextSlot);
             }
         }
@@ -608,7 +757,7 @@ public class PlayerController : MonoBehaviour
 
     public void SelectSlot(int index)
     {
-        if (index >= 0 && index < Inventory.Length)
+        if (index >= 0 && index < UsableSlots)
         {
             if (index != selectedSlotIndex) GameAudio.Play(GameSound.SlotSwitch, 0.7f);
             selectedSlotIndex = index;
@@ -678,7 +827,7 @@ public class PlayerController : MonoBehaviour
             }
             GameplaySync.NotifyItemDropped(itemComp, itemDataToDrop, spawnPosition, velocity, fuseToCarry, value);
             ItemImpactNoise.Attach(droppedObj); // 音は、ぶつかったときに、ぶつかった場所で出る
-            if (thrown && !itemDataToDrop.IsBomb) ScrapThrowImpact.Attach(droppedObj, this, throwImpact); // 爆弾は BombBox が処理する
+            if (thrown && !itemDataToDrop.IsBomb && !TutorialMode.IsActive) ScrapThrowImpact.Attach(droppedObj, this, throwImpact); // 爆弾は BombBox が処理する
             if (thrown) GameAudio.Play(GameSound.Throw, 0.7f);
 
             Debug.Log($"[インベントリ] {itemDataToDrop.ItemName} を投げました（重さ: {itemDataToDrop.ItemWeight}）。");
@@ -699,6 +848,7 @@ public class PlayerController : MonoBehaviour
         {
             if (Inventory[i] == null) continue;
             Debug.Log($"[インベントリ] {Inventory[i].ItemName} は落下で壊れました。");
+            if (!Inventory[i].IsBomb) StageRecords.AddBroken(GetHeldValue(i));
             Inventory[i] = null;
             if (i < heldFuseActive.Length) heldFuseActive[i] = false;
         }
@@ -743,9 +893,9 @@ public class PlayerController : MonoBehaviour
     public bool HasInventorySpace()
     {
         if (Inventory == null) return false;
-        foreach (var item in Inventory)
+        for (int i = 0; i < UsableSlots; i++)
         {
-            if (item == null) return true;
+            if (Inventory[i] == null) return true;
         }
         return false;
     }
@@ -756,13 +906,13 @@ public class PlayerController : MonoBehaviour
     {
         if (itemData == null || Inventory == null) return false;
 
-        if (selectedSlotIndex >= 0 && selectedSlotIndex < Inventory.Length && Inventory[selectedSlotIndex] == null)
+        if (selectedSlotIndex >= 0 && selectedSlotIndex < UsableSlots && Inventory[selectedSlotIndex] == null)
         {
             StoreItem(selectedSlotIndex, itemData, bombFuse, value);
             return true;
         }
 
-        for (int i = 0; i < Inventory.Length; i++)
+        for (int i = 0; i < UsableSlots; i++)
         {
             if (Inventory[i] == null)
             {
@@ -799,21 +949,16 @@ public class PlayerController : MonoBehaviour
 
     // ───────── 正気度が低いときのデバフ・ドーパミンの効果 ─────────
 
-    /// <summary>正気度が低いほど 1 に近づく（しきい値以上は 0）。ドーパミンが残っている間は、正気度が減らないので 0 のまま</summary>
-    public float LowSanityDebuff
-    {
-        get
-        {
-            if (_maxSanity <= 0f || lowSanityThreshold <= 0f) return 0f;
-            float ratio = _sanity / _maxSanity;
-            return Mathf.Clamp01(1f - ratio / lowSanityThreshold);
-        }
-    }
+    /// <summary>正気度が低くてデバフがかかっているか（しきい値以下で、段階なしに一気にかかる）</summary>
+    public bool IsSanityDebuffed => _maxSanity > 0f && _sanity <= _maxSanity * lowSanityThreshold;
 
-    /// <summary>スロットの掛け金にかける倍率。正気度が低いほど上がる（もらえる配当は変わらない）</summary>
+    /// <summary>デバフの強さ（かかっていれば 1、いなければ 0）</summary>
+    public float LowSanityDebuff => IsSanityDebuffed ? 1f : 0f;
+
+    /// <summary>スロットの掛け金にかける倍率。デバフ中は上がる（もらえる配当は変わらない）</summary>
     public float BetPriceMultiplier => 1f + LowSanityDebuff * betPenaltyAtZeroSanity;
 
-    /// <summary>スタミナの消費にかける倍率。正気度が低いほど上がる</summary>
+    /// <summary>スタミナの消費にかける倍率。デバフ中は上がる</summary>
     public float StaminaDrainMultiplier => 1f + LowSanityDebuff * staminaPenaltyAtZeroSanity;
 
     /// <summary>ドーパミンが多いときの、ギャンブルの獲得額の倍率</summary>
@@ -859,13 +1004,26 @@ public class PlayerController : MonoBehaviour
         SaveInventoryToData();
     }
 
-    /// <summary>
-    /// ステージクリア時の正気度回復と進行データ保存
-    /// </summary>
-    public void OnStageCleared(int repaidQuota)
+    /// <summary>ノルマ割れの罰（リザルトの罰スロット）。罰では倒れない（体力は 1 より下がらない）</summary>
+    public void ApplyDebtPenalty(float healthLoss, float sanityLoss)
     {
+        if (IsDown) return;
+        if (healthLoss > 0f) _health = Mathf.Max(Mathf.Min(1f, _health), _health - healthLoss);
+        if (sanityLoss > 0f) _sanity = Mathf.Max(0f, _sanity - sanityLoss);
+    }
 
-        _sanity = Mathf.Clamp(_sanity + sanityRecoveryOnClear, 0f, _maxSanity);
+    /// <summary>
+    /// ステージクリア時の回復と進行データ保存
+    /// </summary>
+    /// <param name="recover">ノルマ割れのまま出発したときは false（回復しない）</param>
+    public void OnStageCleared(int repaidQuota, bool recover = true)
+    {
+        // 回復するのは、出発のときに生きていた人だけ（倒れていた人は、少ない体力・正気度で復活する）
+        if (recover && !IsDown)
+        {
+            RestoreHealth(healthRecoveryOnClear);
+            RestoreSanity(sanityRecoveryOnClear);
+        }
 
         if (PlayerData != null)
         {
@@ -897,6 +1055,12 @@ public class PlayerController : MonoBehaviour
     {
         playerMoney = amount;
         SaveMoneyToData();
+    }
+
+    /// <summary>出発の精算で不足が出ていたら（共有所持金がマイナス）、0 にする。全員が同じことをするので配らない</summary>
+    public void ClampMoneyAfterDeparture()
+    {
+        if (playerMoney < 0) SetMoneyLocal(0);
     }
 
     public void SaveMoneyToData()

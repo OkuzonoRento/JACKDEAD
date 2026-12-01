@@ -5,7 +5,7 @@ using UnityEngine.InputSystem;
 /// <summary>
 /// マルチプレイで自分が倒れたとき、まだ生きている仲間を観戦する。
 /// ・観戦先は ← → キー、またはマウスの左右クリックで切り替えられる（生きている人が複数いる場合）
-/// ・カメラは観戦先の背後から追従する。観戦中は操作・移動はできない
+/// ・カメラは観戦先の本人と同じ視点になる。観戦中は操作・移動はできない
 /// ・次のステージへ進むと PlayerController が復活させ、観戦を終える
 /// ・生きている人が誰もいなくなったら、PlayerController にゲームオーバーを依頼する
 /// PlayerController が倒れたときに追加する。
@@ -23,26 +23,39 @@ public class SpectatorController : MonoBehaviour
     private ulong targetId;
     private bool hasTarget;
 
+    private DeathEffect deathEffect;
+
+    /// <summary>いま観戦しているもの（していなければ null）</summary>
+    public static SpectatorController Current { get; private set; }
+
     public static SpectatorController Begin(PlayerController owner)
     {
         SpectatorController s = owner.gameObject.AddComponent<SpectatorController>();
+        Current = s;
         s.player = owner;
+        s.SaveCamera(); // 死亡の演出がカメラを動かし始める前の、ふだんの位置を覚える
         return s;
+    }
+
+    private void SaveCamera()
+    {
+        cam = Camera.main;
+        if (cam == null) return;
+        cameraTransform = cam.transform;
+        savedCamLocalPos = cameraTransform.localPosition;
+        savedCamLocalRot = cameraTransform.localRotation;
+        savedFov = cam.fieldOfView;
     }
 
     private void Start()
     {
-        cam = Camera.main;
-        if (cam != null)
-        {
-            cameraTransform = cam.transform;
-            savedCamLocalPos = cameraTransform.localPosition;
-            savedCamLocalRot = cameraTransform.localRotation;
-            savedFov = cam.fieldOfView;
-        }
+        deathEffect = FindAnyObjectByType<DeathEffect>();
         RefreshAlive();
         if (aliveIds.Count > 0) { targetId = aliveIds[0]; hasTarget = true; }
     }
+
+    // 自分が崩れ落ちる演出の間は、まだ自分の視点（観戦のカメラへは、演出が暗転したときに切り替わる）
+    private bool Collapsing => deathEffect != null && deathEffect.HoldsCamera;
 
     /// <summary>観戦を終えて、カメラを元の位置（プレイヤーの目の位置）へ戻す</summary>
     public void End()
@@ -54,12 +67,14 @@ public class SpectatorController : MonoBehaviour
         }
         if (cam != null) cam.fieldOfView = savedFov;
         RemotePlayerSync.SpectatedClientId = -1;
+        if (Current == this) Current = null; // 削除はフレームの終わりなので、案内は先に消す
         Destroy(this);
     }
 
     private void OnDestroy()
     {
         RemotePlayerSync.SpectatedClientId = -1;
+        if (Current == this) Current = null;
     }
 
     private void RefreshAlive()
@@ -87,7 +102,8 @@ public class SpectatorController : MonoBehaviour
             hasTarget = true;
         }
 
-        RemotePlayerSync.SpectatedClientId = (long)targetId;
+        // 崩れ落ちている間は、観戦先の人を隠したり、相手の表示に切り替えたりしない
+        RemotePlayerSync.SpectatedClientId = Collapsing ? -1 : (long)targetId;
 
         if (aliveIds.Count > 1 && !PauseMenu.IsOpen)
         {
@@ -109,7 +125,7 @@ public class SpectatorController : MonoBehaviour
 
     private void LateUpdate()
     {
-        if (cameraTransform == null || !hasTarget || RemotePlayerSync.Instance == null) return;
+        if (cameraTransform == null || !hasTarget || Collapsing || RemotePlayerSync.Instance == null) return;
 
         // 観戦先の本人のカメラと、位置・向き・視野角を完全に一致させる（同じ映像が見える）
         if (!RemotePlayerSync.Instance.TryGetAvatarView(targetId, out Vector3 pos, out Quaternion rot, out float fov)) return;
@@ -118,23 +134,12 @@ public class SpectatorController : MonoBehaviour
         if (cam != null) cam.fieldOfView = fov;
     }
 
-    private void OnGUI()
-    {
-        if (!hasTarget || RemotePlayerSync.Instance == null) return;
+    /// <summary>
+    /// 画面に出している観戦先の名前（観戦の画面になっていないとき、崩れ落ちている間は空）。表示は SpectatorTargetUI
+    /// </summary>
+    public string TargetName =>
+        !hasTarget || Collapsing || RemotePlayerSync.Instance == null ? "" : RemotePlayerSync.Instance.GetAvatarName(targetId);
 
-        string targetName = RemotePlayerSync.Instance.GetAvatarName(targetId);
-        string text = $"観戦中: {targetName}";
-        if (aliveIds.Count > 1) text += "\n← → / 左右クリック / LB・RB で観戦先を切り替え";
-        text += "\n次のステージで復活します";
-
-        GUIStyle style = new GUIStyle(GUI.skin.label)
-        {
-            alignment = TextAnchor.LowerCenter,
-            fontSize = 22,
-            fontStyle = FontStyle.Bold
-        };
-        style.normal.textColor = Color.white;
-
-        GUI.Label(new Rect(0f, Screen.height - 160f, Screen.width, 140f), text, style);
-    }
+    /// <summary>観戦先を切り替えられる（生きている人が2人以上いる）</summary>
+    public bool CanSwitch => aliveIds.Count > 1;
 }

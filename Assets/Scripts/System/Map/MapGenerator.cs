@@ -66,6 +66,23 @@ public class MapGenerator : MonoBehaviour
     [SerializeField, Min(0), Tooltip("最大レベル（Max Stage Level）以降の台数。その間はレベルに応じて少しずつ増える")]
     private int maxSlotCount = 8;
 
+    [Header("病院")]
+    [SerializeField, Tooltip("病院の部屋（出入口はトラックの1つだけ）。未設定なら病院は出ない")]
+    private MapChipData hospitalChip;
+    [SerializeField, Min(0), Tooltip("このステージ数をクリアするごとに、次のステージの前に病院へ寄る（0 = 出ない）")]
+    private int hospitalInterval = 3;
+
+    /// <summary>いま病院にいる（ノルマ・スクラップ・敵・スロットは無い。レベルは次のステージの番号）</summary>
+    public bool IsHospital { get; private set; }
+
+    /// <summary>このレベルをクリアしたら、次は病院</summary>
+    public bool VisitsHospitalAfter(int clearedLevel) =>
+        hospitalChip != null && hospitalInterval > 0 && !TutorialMode.IsActive && clearedLevel % hospitalInterval == 0;
+
+    [Header("落とし穴")]
+    [SerializeField, Min(1), Tooltip("このレベル以降のマップにだけ、落とし穴のある部屋を使う")]
+    private int pitStartLevel = 5;
+
     [Header("部屋の明かり")]
     [SerializeField, Range(0f, 2f), Tooltip("部屋のプレハブに付いている明かりの強さに掛ける倍率")]
     private float roomLightScale = 0.7f;
@@ -294,9 +311,12 @@ public class MapGenerator : MonoBehaviour
     /// <summary>
     /// 基準額（レベル1相当）に現在の価格補正を掛け、上位2桁で丸めた金額を返す（スロットのベット額など）
     /// </summary>
-    public int ScaleToCurrentPrice(int baseAmount)
+    public int ScaleToCurrentPrice(int baseAmount) => ScaleToPrice(baseAmount, currentStageLevel);
+
+    /// <summary>基準額（レベル1相当）に指定レベルの価格補正を掛け、上位2桁で丸めた金額を返す</summary>
+    public int ScaleToPrice(int baseAmount, int level)
     {
-        double scaled = baseAmount * (double)CurrentPriceMultiplier;
+        double scaled = baseAmount * (double)GetPriceMultiplier(level);
         if (scaled < PriceRoundingMinValue) return Mathf.RoundToInt((float)scaled);
 
         double magnitude = System.Math.Pow(10, System.Math.Floor(System.Math.Log10(scaled)) - 1);
@@ -322,6 +342,11 @@ public class MapGenerator : MonoBehaviour
 
     private void RollQuotaForCurrentLevel()
     {
+        if (IsHospital)
+        {
+            currentMapQuota = 0; // 病院はノルマなし
+            return;
+        }
         float randomFactor = 1f + Random.Range(-quotaRandomRange, quotaRandomRange);
         currentMapQuota = RoundQuota(GetBaseQuota(currentStageLevel) * randomFactor);
     }
@@ -334,9 +359,10 @@ public class MapGenerator : MonoBehaviour
     /// <summary>
     /// セーブデータから再開するとき、Start より前に開始レベルを設定する
     /// </summary>
-    public void SetStartLevel(int level)
+    public void SetStartLevel(int level, bool atHospital = false)
     {
         currentStageLevel = Mathf.Max(1, level);
+        IsHospital = atHospital && hospitalChip != null;
     }
 
     /// <summary>
@@ -361,6 +387,12 @@ public class MapGenerator : MonoBehaviour
 
     public void GenerateMap()
     {
+        if (IsHospital)
+        {
+            GenerateHospital();
+            return;
+        }
+
         int requestedRoomCount = GetRoomCountForLevel(currentStageLevel);
 
         // 目標の部屋数に届かない場合は、少しずつ目標を下げて再挑戦する（プレイヤー・バス未配置の詰み防止）
@@ -390,15 +422,57 @@ public class MapGenerator : MonoBehaviour
     /// </summary>
     public void AdvanceToNextLevel()
     {
-        currentStageLevel++;
+        if (IsHospital)
+        {
+            IsHospital = false; // 病院を出る：レベルは、病院へ入るときに上げてある
+        }
+        else
+        {
+            IsHospital = VisitsHospitalAfter(currentStageLevel);
+            currentStageLevel++;
+        }
         SyncRandomWithSession();
         RollQuotaForCurrentLevel();
 
-        Debug.Log($"[MAP] STAGE {currentStageLevel} 開始！ 部屋数: {GetRoomCountForLevel(currentStageLevel)} / 新ノルマ: ${currentMapQuota:N0}");
+        Debug.Log(IsHospital
+            ? $"[MAP] 病院（次は STAGE {currentStageLevel}）"
+            : $"[MAP] STAGE {currentStageLevel} 開始！ 部屋数: {GetRoomCountForLevel(currentStageLevel)} / 新ノルマ: ${currentMapQuota:N0}");
         GenerateMap();
     }
 
-    private bool TryGenerateMapOnce()
+    /// <summary>病院：決まった1部屋と、トラックだけを置く</summary>
+    private void GenerateHospital()
+    {
+        ClearGeneratedMap();
+
+        GeneratedRoom room = new GeneratedRoom
+        {
+            gridPos = Vector2Int.zero,
+            worldPos = Vector3.zero,
+            chipData = hospitalChip,
+            rotationAngle = 0,
+            topDoor = hospitalChip.hasTopDoor,
+            bottomDoor = hospitalChip.hasBottomDoor,
+            leftDoor = hospitalChip.hasLeftDoor,
+            rightDoor = hospitalChip.hasRightDoor
+        };
+        generatedRooms[room.gridPos] = room;
+        spawnedRoomList.Add(room);
+        room.instance = Instantiate(hospitalChip.chipPrefab, room.worldPos, Quaternion.Euler(RoomChipBasePitch, 0f, 0f), transform);
+
+        Physics.SyncTransforms();
+        AnalyzeAllRoomsWalkableFloor();
+        SpawnBusAtOuterDoor();
+        BlockUnconnectedDoors();
+        Physics.SyncTransforms();
+
+        EnemyDirector director = GetComponent<EnemyDirector>();
+        if (director != null) director.Clear(); // 敵は出ない
+        UpdateGizmoDrawer();
+    }
+
+    /// <summary>前のマップを消す</summary>
+    private void ClearGeneratedMap()
     {
         foreach (Transform child in transform)
         {
@@ -413,6 +487,11 @@ public class MapGenerator : MonoBehaviour
         spawnedBusDirection = -1;
         HasSpawnLookPoint = false;
         if (gizmoDrawer != null) gizmoDrawer.Clear();
+    }
+
+    private bool TryGenerateMapOnce()
+    {
+        ClearGeneratedMap();
 
         Stack<Vector2Int> stack = new Stack<Vector2Int>();
         HashSet<Vector2Int> visited = new HashSet<Vector2Int>();
@@ -513,6 +592,8 @@ public class MapGenerator : MonoBehaviour
             BlockUnconnectedDoors();
             Physics.SyncTransforms();
             SpawnSlotMachines();
+            // チュートリアルはスロットの練習があるので、置けなかったマップは作り直す
+            if (TutorialMode.IsActive && spawnedSlotList.Count == 0) return false;
             Physics.SyncTransforms();
             SpawnRandomScraps();
             SpawnEnemies();
@@ -695,10 +776,12 @@ public class MapGenerator : MonoBehaviour
 
     private void SpawnSlotMachines()
     {
-        if (currentStageLevel < slotStartLevel) return;
+        // チュートリアルでは、レベルに関係なく1台を最初から置く（練習の案内まで回せない）
+        bool tutorial = TutorialMode.IsActive;
+        if (!tutorial && currentStageLevel < slotStartLevel) return;
         if (slotCandidates == null || slotCandidates.Count == 0) return;
 
-        int targetSlotCount = GetSlotCountForLevel(currentStageLevel);
+        int targetSlotCount = tutorial ? 1 : GetSlotCountForLevel(currentStageLevel);
         if (targetSlotCount <= 0) return;
 
         List<GeneratedRoom> deadEndRooms = new List<GeneratedRoom>();
@@ -764,7 +847,7 @@ public class MapGenerator : MonoBehaviour
                 {
                     slotController.NetId = currentStageLevel * 1000 + spawnedSlotList.Count;
                     // 台ごとの倍率（共有シードで抽選するので、マルチでも全員同じ倍率になる）
-                    slotController.SetRarityMultiplier(RollSlotRarity());
+                    slotController.SetRarityMultiplier(tutorial ? 1f : RollSlotRarity());
                 }
 
                 spawnedCount++;
@@ -1301,6 +1384,8 @@ public class MapGenerator : MonoBehaviour
 
     private void SpawnRandomScraps()
     {
+        if (TutorialMode.IsActive) return; // チュートリアルでは、練習用の物だけを TutorialController が出す
+
         if (scrapDataList == null || scrapDataList.Count == 0) return;
 
         float targetTotalValue = currentMapQuota * quotaMultiplier;
@@ -1418,11 +1503,21 @@ public class MapGenerator : MonoBehaviour
 
     private void SpawnEnemies()
     {
+        EnemyDirector director = GetComponent<EnemyDirector>();
+        if (director == null) director = gameObject.AddComponent<EnemyDirector>();
+        director.Clear();
+
+        if (TutorialMode.IsActive)
+        {
+            BuildNavMesh(); // チュートリアルでは敵を出さない。歩ける範囲は、スロットまでの道しるべに使う
+            return;
+        }
+
         EnemySpawnConfig config = EnemySpawnConfig.Load();
         if (config == null) return;
 
         // REPO と同じく、ティアごとに決まった数を出す
-        List<GameObject> spawnList = config.RollSpawnList(currentStageLevel);
+        List<(GameObject prefab, int tier)> spawnList = config.RollSpawnList(currentStageLevel);
         int count = spawnList.Count;
         if (count <= 0) return;
 
@@ -1432,37 +1527,71 @@ public class MapGenerator : MonoBehaviour
             return;
         }
 
-        // バスから離れた部屋だけを候補にする
-        List<GeneratedRoom> candidates = spawnedRoomList.FindAll(r =>
+        // トラックから、歩いて一番遠い部屋から順に出す（敵が多いときは、次に遠い部屋へ。足りなければ最初の部屋に戻る）
+        List<Vector3> points = FarthestRoomPoints();
+        if (points.Count == 0) return;
+
+        for (int i = 0; i < count; i++)
         {
-            if (!spawnedBusGridPos.HasValue) return r.gridPos != Vector2Int.zero;
-            int dist = Mathf.Abs(r.gridPos.x - spawnedBusGridPos.Value.x) + Mathf.Abs(r.gridPos.y - spawnedBusGridPos.Value.y);
-            return dist >= config.minRoomDistanceFromBus;
-        });
-        if (candidates.Count == 0) candidates = spawnedRoomList.FindAll(r => r.gridPos != Vector2Int.zero);
-        if (candidates.Count == 0) return;
-
-        int spawned = 0;
-        for (int attempt = 0; attempt < count * 10 && spawned < count; attempt++)
-        {
-            GeneratedRoom room = candidates[Random.Range(0, candidates.Count)];
-            float range = tileSize * 0.3f;
-            Vector3 probe = new Vector3(
-                room.worldPos.x + Random.Range(-range, range),
-                room.walkableFloorY + 0.5f,
-                room.worldPos.z + Random.Range(-range, range));
-
-            if (!NavMesh.SamplePosition(probe, out NavMeshHit hit, 3f, NavMesh.AllAreas)) continue;
-
-            GameObject enemyObj = Instantiate(spawnList[spawned], hit.position, Quaternion.Euler(0f, Random.Range(0f, 360f), 0f), transform);
+            GameObject enemyObj = Instantiate(spawnList[i].prefab, points[i % points.Count], Quaternion.Euler(0f, Random.Range(0f, 360f), 0f), transform);
             EnemyBrain brain = enemyObj.GetComponent<EnemyBrain>();
             if (brain == null) brain = enemyObj.AddComponent<EnemyBrain>();
-            brain.Init(currentStageLevel * 100 + (++spawned));
+            brain.Init(currentStageLevel * 100 + (i + 1));
+            director.Register(spawnList[i].prefab, spawnList[i].tier, brain);
         }
 
-        Debug.Log($"[ENEMY] 敵を {spawned}/{count} 体配置しました。");
+        Debug.Log($"[ENEMY] 敵を {count} 体、トラックから遠い部屋に配置しました。");
     }
 
+    /// <summary>各部屋の、敵を出せる点。トラックから歩いて遠い順（道がつながっていない点は除く）</summary>
+    private List<Vector3> FarthestRoomPoints()
+    {
+        Vector3 truck = HasPlayerSpawnPoint ? PlayerSpawnPoint : Vector3.zero;
+        bool hasTruck = NavMesh.SamplePosition(truck + Vector3.down, out NavMeshHit start, 4f, NavMesh.AllAreas);
+        NavMeshPath path = new NavMeshPath();
+        List<(float distance, Vector3 point)> rooms = new List<(float, Vector3)>();
+        Vector2[] offsets = { Vector2.zero, new Vector2(0.8f, 0.8f), new Vector2(-0.8f, 0.8f), new Vector2(0.8f, -0.8f), new Vector2(-0.8f, -0.8f) };
+
+        foreach (GeneratedRoom room in spawnedRoomList)
+        {
+            float best = -1f;
+            Vector3 bestPoint = Vector3.zero;
+            foreach (Vector2 offset in offsets)
+            {
+                if (!TryGetEnemyPoint(room, offset, out Vector3 point)) continue;
+
+                float distance;
+                if (hasTruck && NavMesh.CalculatePath(start.position, point, NavMesh.AllAreas, path) && path.status == NavMeshPathStatus.PathComplete)
+                {
+                    distance = 0f;
+                    Vector3[] corners = path.corners;
+                    for (int i = 1; i < corners.Length; i++) distance += Vector3.Distance(corners[i - 1], corners[i]);
+                }
+                else if (hasTruck) continue; // 歩いて行けない点（机の上など）
+                else distance = Vector3.Distance(truck, point);
+
+                if (distance > best) { best = distance; bestPoint = point; }
+            }
+            if (best >= 0f) rooms.Add((best, bestPoint));
+        }
+
+        rooms.Sort((x, y) => y.distance.CompareTo(x.distance));
+        return rooms.ConvertAll(r => r.point);
+    }
+
+    /// <summary>部屋の中の、敵が立てる点。offset は中心からのずれ（-1〜1。部屋の広さの3割まで）</summary>
+    public bool TryGetEnemyPoint(GeneratedRoom room, Vector2 offset, out Vector3 point)
+    {
+        point = Vector3.zero;
+        if (room == null) return false;
+
+        float range = tileSize * 0.3f;
+        Vector3 probe = new Vector3(room.worldPos.x + offset.x * range, room.walkableFloorY + 0.5f, room.worldPos.z + offset.y * range);
+        if (!NavMesh.SamplePosition(probe, out NavMeshHit hit, 3f, NavMesh.AllAreas)) return false;
+
+        point = hit.position;
+        return true;
+    }
     /// <summary>
     /// 自分の席番号に応じて、基準点の周りへずらした出現位置を返す（席ごとに向きが違うので全員がばらける）。
     /// 壁や物にめり込む位置は避けて、近い順に空いている場所を探す。オンラインでなければそのまま
@@ -1691,6 +1820,11 @@ public class MapGenerator : MonoBehaviour
         }
     }
 
+    private const string PitChipSuffix = "_pit";
+
+    /// <summary>いまのマップに落とし穴の部屋を使ってよいか</summary>
+    private bool PitsAllowed => !TutorialMode.IsActive && currentStageLevel >= pitStartLevel;
+
     private List<(MapChipData chip, int angle)> FindAllFittingChips(
         bool needTop, bool needBottom, bool needLeft, bool needRight,
         bool reqTop, bool reqBottom, bool reqLeft, bool reqRight)
@@ -1699,6 +1833,9 @@ public class MapGenerator : MonoBehaviour
 
         foreach (var chip in allMapChips)
         {
+            // 落とし穴のある部屋（名前の末尾が _pit）は、pitStartLevel より前と、チュートリアルでは使わない。同じ形の穴なしの部屋がある
+            if (!PitsAllowed && chip.name.EndsWith(PitChipSuffix)) continue;
+
             int[] angles = chip.allowRotation ? allowedRotationAngles : nonRotatedAngles;
 
             foreach (int angle in angles)

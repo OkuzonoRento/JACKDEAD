@@ -8,7 +8,7 @@ public class DisplayTextManager : MonoBehaviour
     [SerializeField] private TextMeshPro quotaText;
     [SerializeField] private TextMeshPro incomeText;
     [SerializeField] private TextMeshPro remainingText;
-    [Tooltip("現在のレベル表示。未設定なら、ノルマ表示（quotaText）を複製してその上に自動で作る")]
+    [Tooltip("現在のレベル表示")]
     [SerializeField] private TextMeshPro levelText;
 
     private MapGenerator mapGenerator;
@@ -23,31 +23,24 @@ public class DisplayTextManager : MonoBehaviour
     public bool IsPlayerInBus => isPlayerInBus;
 
     private BoxCollider area; // トラックの中を表すトリガー
+    private bool boardFrozen; // 出発したあとは、掲示板の数字を変えない
+
+    /// <summary>いまの数字のまま掲示板を止める（出発の精算でスクラップが消えても、数字を変えない）</summary>
+    public void FreezeBoard()
+    {
+        UpdateQuotaUI();
+        boardFrozen = true;
+    }
 
     private void Start()
     {
         mapGenerator = FindAnyObjectByType<MapGenerator>();
         playerController = FindAnyObjectByType<PlayerController>();
-        EnsureLevelText();
-    }
-
-    /// <summary>
-    /// levelText が未設定のとき、quotaText を複製して1行分上に置く（向き・大きさ・フォントはそのまま引き継ぐ）
-    /// </summary>
-    private void EnsureLevelText()
-    {
-        if (levelText != null || quotaText == null) return;
-
-        levelText = Instantiate(quotaText, quotaText.transform.parent);
-        levelText.name = "LevelText";
-        float lineHeight = Mathf.Max(quotaText.renderedHeight, quotaText.fontSize * 0.1f) * quotaText.transform.lossyScale.y;
-        levelText.transform.position = quotaText.transform.position + quotaText.transform.up * (lineHeight * 1.4f);
-        levelText.transform.rotation = quotaText.transform.rotation;
     }
 
     private void Update()
     {
-        UpdateQuotaUI();
+        if (!boardFrozen) UpdateQuotaUI();
     }
 
     private void OnTriggerEnter(Collider other)
@@ -134,6 +127,19 @@ public class DisplayTextManager : MonoBehaviour
         return total;
     }
 
+    /// <summary>トラックの中の床置きスクラップのうち、その人が置いた（落とした・投げ入れた）物の合計金額</summary>
+    public int GetBusScrapValueDroppedBy(ulong clientId)
+    {
+        int total = 0;
+        itemsInBus.RemoveWhere(item => item == null);
+        foreach (Item item in itemsInBus)
+        {
+            // 敵が投げた Box はホストの番号を持つので、爆弾は数えない
+            if (item.ItemData != null && !item.ItemData.IsBomb && GameplaySync.IsDroppedBy(item.NetId, clientId)) total += item.CurrentValue;
+        }
+        return total;
+    }
+
     /// <summary>この位置が、トラックの中（トリガーの範囲。床や壁の表面も含むよう少し広め）かどうか</summary>
     public bool IsInsideTruck(Vector3 worldPoint)
     {
@@ -186,19 +192,23 @@ public class DisplayTextManager : MonoBehaviour
 
         int currentQuota = mapGenerator.CurrentMapQuota;
         int totalIncome = CalculateTotalIncome();
-        int remaining = Mathf.Max(0, currentQuota - totalIncome);
 
+        // 残りは、借金全体の残額（ステージクリアで払ったノルマの分だけ減る。完済したら 0）
+        int repaid = playerController != null && playerController.PlayerData != null ? playerController.PlayerData.TotalRepaidDebt : 0;
+        int remaining = Mathf.Max(0, mapGenerator.TotalDebt - repaid);
+
+        // 文字の大きさは変えない。レベルは中央にそろえ、4桁からは左右が切れる（切るのは材質の範囲指定）
         if (levelText != null)
             levelText.text = mapGenerator.CurrentStageLevel.ToString();
 
         if (quotaText != null)
-            quotaText.text = $"${currentQuota:D6}";
+            quotaText.text = PlayerUIController.FormatMoney(currentQuota);
 
         if (incomeText != null)
-            incomeText.text = $"${totalIncome:D6}";
+            incomeText.text = PlayerUIController.FormatMoney(totalIncome);
 
         if (remainingText != null)
-            remainingText.text = $"${remaining:D6}";
+            remainingText.text = PlayerUIController.FormatMoney(remaining);
     }
 
     public int CalculateTotalIncome()

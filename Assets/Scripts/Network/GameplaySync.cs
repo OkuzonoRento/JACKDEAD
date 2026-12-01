@@ -31,13 +31,22 @@ public class GameplaySync : MonoBehaviour
         PlayerDead = 11,  // id = 倒れたプレイヤーの席番号（clientId）
         PlayerAlive = 12, // id = 復活したプレイヤーの席番号
         EnemyPose = 13,   // id = 敵のNetId / v1 = 位置 / v2 = (向きY, 状態, 0)。ホスト → 参加者
-        Explosion = 14,   // v1 = 爆発位置 / v2 = (半径, 最大ダメージ, 0)。所持中の爆弾が爆発したとき
+        Explosion = 14,   // id = 持っていた人の席番号+1 / v1 = 爆発位置 / v2 = (半径, 最大ダメージ, 0)。所持中の爆弾が爆発したとき
         Voice = 15,       // v1 = 音が出た位置 / v2 = (音の大きさ, 0, 0)。参加者 → ホストだけ（敵が声やジャンプの音などに反応するため）
         ItemPose = 16,    // id = アイテムのID / v1 = 位置 / v2 = 回転（オイラー角）。落とした／投げた本人 → 全員。動いている間、短い間隔で送る
-        ItemValue = 17,   // id = アイテムのID / text = ぶつけて変わった売値（0 = 壊れた）。投げた本人 → 全員
+        ItemValue = 17,   // id = アイテムのID / text = "傷んで変わった売値（0 = 壊れた）|壊した金額を数える席番号（無ければ -1）"。受け持つ人 → 全員
         PlayerStun = 18,  // id = 当てられたプレイヤーの席番号 / v1.x = スタンする秒数。投げた本人 → 当てられた人
-        EnemyHit = 19,    // id = 敵のNetId / v1 = (ダメージ, スタン秒数, 0)。参加者 → ホストだけ（敵を動かしているのはホスト）
-        SlotWin = 20      // id = SlotMachineController.NetId / text = 獲得額 / v1 = (当たりの大きさ, 出目の倍率, ドーパミンの上乗せ)
+        EnemyHit = 19,    // id = 敵のNetId / v1 = (ダメージ, スタン秒数, 0) / v2 = 当たった場所。参加者 → ホストだけ（敵を動かしているのはホスト）
+        SlotWin = 20,     // id = SlotMachineController.NetId / text = 獲得額 / v1 = (当たりの大きさ, 出目の倍率, ドーパミンの上乗せ)
+        LeverHold = 21,   // id = ステージ番号 / v1 = (長押しの進み具合, 引けないのに操作したら 1, 0)。出発レバーを触っている本人 → 全員
+        DepartCountdown = 22, // id = ステージ番号 / v1 = (出発までの秒数, 引いた人の席番号, 0)。全員がそろわないうちに引いた本人 → 全員
+        DepartBoarded = 23,   // id = ステージ番号 / v1.x = 乗った人の席番号。カウントダウン中にトラックへ乗った本人 → 全員
+        PenaltyStop = 24,     // id = クリアしたステージ番号 / v1 = (席番号, 出た罰, 0)。ノルマ割れの罰スロットを止めた本人 → 全員
+        StageRecordShare = 25, // id = クリアしたステージ番号 / text = StageRecord / v1.x = 席番号。出発のとき本人 → 全員
+        EnemyKilled = 26,     // ホスト → 投げた物で敵を倒した参加者
+        EnemyHurt = 27,       // id = 敵のNetId / v1 = 当たった場所。ホスト → 参加者（当てた手応えを全員の画面に出す）
+        EnemySpawn = 28,      // id = 新しい敵のNetId / v1 = 位置 / v2 = (向きY, 最初に出した順の番号, 0)。出直し。ホスト → 参加者
+        BoxHit = 29           // id = 当てられたプレイヤーの席番号 / v1 = (ダメージ, スタン秒数, 箱の持ち主の席番号)。箱を受け持つ人 → 当てられた人
     }
 
     private struct NetEvent
@@ -117,6 +126,40 @@ public class GameplaySync : MonoBehaviour
         return DropIdBase + (int)Instance.networkManager.LocalClientId * DropIdStride + Instance.dropCounter;
     }
 
+    /// <summary>そのアイテムIDが、その席の人が落とした（投げた）物のIDか</summary>
+    public static bool IsDroppedBy(int netId, ulong clientId)
+    {
+        return netId > DropIdBase && (ulong)((netId - DropIdBase) / DropIdStride) == clientId;
+    }
+
+    /// <summary>自分が落とした（投げた）物か（マルチプレイ中だけ）</summary>
+    public static bool IsDroppedByMe(int netId)
+    {
+        return Instance != null && Instance.networkManager != null && IsDroppedBy(netId, Instance.networkManager.LocalClientId);
+    }
+
+    /// <summary>プレイヤーが落とした（投げた）物のIDか</summary>
+    public static bool IsDropId(int netId) => netId > DropIdBase;
+
+    /// <summary>その物を落とした（投げた）人の席番号。マップに置かれた物などは -1</summary>
+    public static long DropperSeat(int netId) => IsDropId(netId) ? (netId - DropIdBase) / DropIdStride : -1;
+
+    /// <summary>
+    /// この物の傷みを、このPCが決めるか。落とした物は落とした人、マップに置かれた物と、落とした人が抜けた物はホスト。
+    /// ソロや同期しない物は、いつも true
+    /// </summary>
+    public static bool OwnsItemDamage(int netId)
+    {
+        if (Instance == null || netId == 0) return true;
+        NetworkManager net = Instance.networkManager;
+        if (net == null || !net.IsListening) return true;
+
+        long dropper = DropperSeat(netId);
+        if (dropper == (long)net.LocalClientId) return true;
+        if (!net.IsHost) return false;
+        return dropper < 0 || !net.ConnectedClients.ContainsKey((ulong)dropper);
+    }
+
     /// <summary>
     /// 拾う前の確認。他の人がすでに拾っていたら true（拾えない）。ホストが自分で拾うとき用
     /// </summary>
@@ -158,9 +201,19 @@ public class GameplaySync : MonoBehaviour
     {
         if (Instance == null || item == null || item.NetId == 0 || data == null) return;
         Instance.claimedIds.Remove(item.NetId);
-        // "アセット名|導火線の残り|売値"
+        // 爆弾は、最後に投げた（置いた）人を覚える。敵が投げた物と、倒れて落とした物は、誰の物でもない
+        long owner = -1;
+        BombBox bomb = item.GetComponent<BombBox>();
+        if (bomb != null && !bomb.FromEnemy)
+        {
+            PlayerController local = FindAnyObjectByType<PlayerController>();
+            if (local != null && !local.IsDown) owner = LocalSeat;
+            bomb.OwnerId = owner;
+        }
+
+        // "アセット名|導火線の残り|売値|爆弾の持ち主の席番号"
         System.Globalization.CultureInfo invariant = System.Globalization.CultureInfo.InvariantCulture;
-        string text = $"{data.name}|{bombFuse.ToString("F2", invariant)}|{value.ToString(invariant)}";
+        string text = $"{data.name}|{bombFuse.ToString("F2", invariant)}|{value.ToString(invariant)}|{owner.ToString(invariant)}";
         Instance.Send(new NetEvent
         {
             type = EventType.ItemDrop, id = item.NetId, text = text, v1 = position, v2 = velocity
@@ -183,13 +236,22 @@ public class GameplaySync : MonoBehaviour
         Instance.Send(new NetEvent { type = EventType.ItemPose, id = item.NetId, v1 = position, v2 = eulerAngles });
     }
 
-    /// <summary>投げた本人：ぶつけて売値が変わった（0 = 壊れた）ことを全員へ伝える</summary>
-    public static void NotifyItemValue(Item item, int value)
+    /// <summary>箱が他のプレイヤーに直撃した：当てられた人の画面で、ダメージとスタンを与える</summary>
+    public static void NotifyBoxHit(ulong clientId, float damage, float stunSeconds, long ownerId)
+    {
+        if (Instance == null) return;
+        Instance.Send(new NetEvent { type = EventType.BoxHit, id = (int)clientId, v1 = new Vector3(damage, stunSeconds, ownerId) });
+    }
+
+    /// <summary>受け持つ人：傷んで売値が変わった（0 = 壊れた）ことを全員へ伝える</summary>
+    /// <param name="creditSeat">減った額を「壊した金額」に数える人の席番号（無ければ -1）</param>
+    public static void NotifyItemValue(Item item, int value, long creditSeat)
     {
         if (Instance == null || item == null || item.NetId == 0) return;
+        System.Globalization.CultureInfo invariant = System.Globalization.CultureInfo.InvariantCulture;
         Instance.Send(new NetEvent
         {
-            type = EventType.ItemValue, id = item.NetId, text = value.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            type = EventType.ItemValue, id = item.NetId, text = $"{value.ToString(invariant)}|{creditSeat.ToString(invariant)}"
         });
     }
 
@@ -201,20 +263,40 @@ public class GameplaySync : MonoBehaviour
     }
 
     /// <summary>投げた物を敵に当てた：ソロとホストはその場で、参加者はホストに頼んで、ダメージとスタンを与える</summary>
-    public static void HitEnemy(EnemyBrain enemy, float damage, float stunSeconds)
+    public static void HitEnemy(EnemyBrain enemy, float damage, float stunSeconds, Vector3 hitPoint)
     {
         if (enemy == null) return;
+
+        // 当てた本人の画面は、少し揺らす
+        HitFeedback feedback = FindAnyObjectByType<HitFeedback>();
+        if (feedback != null) feedback.Impact(0.12f);
 
         if (Instance == null || Instance.networkManager == null || !Instance.networkManager.IsListening
             || Instance.networkManager.IsHost)
         {
-            enemy.TakeThrownHit(damage, stunSeconds);
+            if (enemy.TakeThrownHit(damage, stunSeconds, hitPoint)) StageRecords.AddKill();
             return;
         }
 
+        enemy.ShowHurt(hitPoint); // 参加者：当てた本人には、待たせずに手応えを出す
         Instance.WriteAndSend(
-            new NetEvent { type = EventType.EnemyHit, id = enemy.NetId, v1 = new Vector3(damage, stunSeconds, 0f) },
+            new NetEvent { type = EventType.EnemyHit, id = enemy.NetId, v1 = new Vector3(damage, stunSeconds, 0f), v2 = hitPoint },
             NetworkManager.ServerClientId);
+    }
+
+    /// <summary>ホスト：倒れた・姿を消した敵が出直した</summary>
+    public static void NotifyEnemySpawn(int enemyId, int slotIndex, Vector3 position, float yaw)
+    {
+        if (Instance == null) return;
+        Instance.Send(new NetEvent { type = EventType.EnemySpawn, id = enemyId, v1 = position, v2 = new Vector3(yaw, slotIndex, 0f) });
+    }
+
+    /// <summary>ホスト：敵に攻撃が当たったことを、参加者へ知らせる（手応えを出し済みの人は除く）</summary>
+    public static void NotifyEnemyHurt(int enemyId, Vector3 hitPoint, ulong exceptClientId)
+    {
+        if (Instance == null || Instance.networkManager == null || !Instance.networkManager.IsListening
+            || !Instance.networkManager.IsHost) return;
+        Instance.Relay(new NetEvent { type = EventType.EnemyHurt, id = enemyId, v1 = hitPoint }, exceptClientId);
     }
 
     /// <summary>ホスト：敵の位置・向き・状態を全員へ配る（参加者側の敵は見た目だけ）</summary>
@@ -231,7 +313,26 @@ public class GameplaySync : MonoBehaviour
     public static void NotifyExplosion(Vector3 position, float radius, float damage)
     {
         if (Instance == null) return;
-        Instance.Send(new NetEvent { type = EventType.Explosion, v1 = position, v2 = new Vector3(radius, damage, 0f) });
+        Instance.Send(new NetEvent
+        {
+            type = EventType.Explosion, id = (int)(LocalSeat + 1), v1 = position, v2 = new Vector3(radius, damage, 0f)
+        });
+    }
+
+    /// <summary>自分の席番号（マルチプレイでなければ -1）</summary>
+    public static long LocalSeat =>
+        Instance != null && Instance.networkManager != null ? (long)Instance.networkManager.LocalClientId : -1;
+
+    /// <summary>爆発で敵が倒れた：爆発させた人の記録に数える（敵を倒す判定をするのはホストだけ）</summary>
+    public static void CreditEnemyKills(long ownerId, int count)
+    {
+        if (count <= 0 || ownerId < 0 || Instance == null || Instance.networkManager == null) return;
+        for (int i = 0; i < count; i++)
+        {
+            if (ownerId == LocalSeat) StageRecords.AddKill();
+            else if (Instance.networkManager.IsHost && Instance.networkManager.ConnectedClients.ContainsKey((ulong)ownerId))
+                Instance.WriteAndSend(new NetEvent { type = EventType.EnemyKilled }, (ulong)ownerId);
+        }
     }
 
     /// <summary>
@@ -260,6 +361,58 @@ public class GameplaySync : MonoBehaviour
         Instance.Send(new NetEvent { type = EventType.MoneyDelta, id = amount });
     }
 
+    /// <summary>出発レバーを長押ししている間、進み具合を全員へ配る（短い間隔で呼ぶ）</summary>
+    public static void NotifyLeverHold(int stage, float progress)
+    {
+        if (Instance == null) return;
+        Instance.Send(new NetEvent { type = EventType.LeverHold, id = stage, v1 = new Vector3(progress, 0f, 0f) });
+    }
+
+    /// <summary>引けないのに出発レバーを操作した（がたつきを全員の画面で見せる）</summary>
+    public static void NotifyLeverDenied(int stage)
+    {
+        if (Instance == null) return;
+        Instance.Send(new NetEvent { type = EventType.LeverHold, id = stage, v1 = new Vector3(0f, 1f, 0f) });
+    }
+
+    /// <summary>全員がそろわないうちに出発レバーを引いた：カウントダウンを全員で始める</summary>
+    public static void NotifyDepartCountdown(int stage, float seconds)
+    {
+        if (Instance == null || Instance.networkManager == null) return;
+        Instance.Send(new NetEvent
+        {
+            type = EventType.DepartCountdown, id = stage, v1 = new Vector3(seconds, Instance.networkManager.LocalClientId, 0f)
+        });
+    }
+
+    /// <summary>カウントダウン中に、自分がトラックへ乗った</summary>
+    public static void NotifyDepartBoarded(int stage, ulong clientId)
+    {
+        if (Instance == null) return;
+        Instance.Send(new NetEvent { type = EventType.DepartBoarded, id = stage, v1 = new Vector3(clientId, 0f, 0f) });
+    }
+
+    /// <summary>リザルトの罰スロットで、自分のリールを止めた</summary>
+    public static void NotifyPenaltyStop(int stage, int outcome)
+    {
+        if (Instance == null || Instance.networkManager == null) return;
+        Instance.Send(new NetEvent
+        {
+            type = EventType.PenaltyStop, id = stage, v1 = new Vector3(Instance.networkManager.LocalClientId, outcome, 0f)
+        });
+    }
+
+    /// <summary>出発のときに、自分のこのステージの記録を配る</summary>
+    public static void NotifyStageRecord(int stage, StageRecord record)
+    {
+        if (Instance == null || Instance.networkManager == null) return;
+        Instance.Send(new NetEvent
+        {
+            type = EventType.StageRecordShare, id = stage, text = record.Serialize(),
+            v1 = new Vector3(Instance.networkManager.LocalClientId, 0f, 0f)
+        });
+    }
+
     public static void NotifySlotBegin(SlotMachineController slot)
     {
         if (Instance == null || slot == null || slot.NetId == 0) return;
@@ -281,7 +434,8 @@ public class GameplaySync : MonoBehaviour
             type = EventType.SlotWin,
             id = slot.NetId,
             text = win.reward.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            v1 = new Vector3((int)win.tier, win.symbolMultiplier, win.buffMultiplier)
+            v1 = new Vector3((int)win.tier, win.symbolMultiplier, win.buffMultiplier),
+            v2 = new Vector3(win.machineMultiplier, 0f, 0f)
         });
     }
 
@@ -325,9 +479,10 @@ public class GameplaySync : MonoBehaviour
     /// </summary>
     private static NetworkDelivery DeliveryFor(NetEvent e)
     {
-        bool isDeadNotice = e.type == EventType.EnemyPose && (int)e.v2.y == 9;
+        bool isDeadNotice = e.type == EventType.EnemyPose && ((int)e.v2.y == 9 || (int)e.v2.y == 8); // 倒れた・姿を消した
         if (e.type == EventType.Voice || e.type == EventType.ItemPose) return NetworkDelivery.UnreliableSequenced;
         if (e.type == EventType.EnemyPose && !isDeadNotice) return NetworkDelivery.UnreliableSequenced;
+        if (e.type == EventType.LeverHold && e.v1.y < 0.5f) return NetworkDelivery.UnreliableSequenced; // 進み具合は何度も送る
         return NetworkDelivery.ReliableSequenced;
     }
 
@@ -373,7 +528,8 @@ public class GameplaySync : MonoBehaviour
         if (e.type == EventType.EnemyHit)
         {
             EnemyBrain enemy = networkManager.IsHost ? EnemyBrain.Find(e.id) : null;
-            if (enemy != null) enemy.TakeThrownHit(e.v1.x, e.v1.y);
+            if (enemy != null && enemy.TakeThrownHit(e.v1.x, e.v1.y, e.v2, senderId))
+                WriteAndSend(new NetEvent { type = EventType.EnemyKilled, id = e.id }, senderId);
             return;
         }
 
@@ -427,8 +583,44 @@ public class GameplaySync : MonoBehaviour
                 EnemyBrain.ApplyRemotePose(e.id, e.v1, e.v2.x, (int)e.v2.y);
                 break;
             case EventType.Explosion:
-                BombBox.ExplodeAt(e.v1, e.v2.x, e.v2.y);
+                BombBox.ExplodeAt(e.v1, e.v2.x, e.v2.y, e.id - 1);
                 break;
+            case EventType.LeverHold:
+            {
+                DepartureLever lever = FindAnyObjectByType<DepartureLever>();
+                if (lever != null) lever.ApplyRemoteHold(e.id, e.v1.x, e.v1.y > 0.5f);
+                break;
+            }
+            case EventType.DepartCountdown:
+            {
+                DepartureLever lever = FindAnyObjectByType<DepartureLever>();
+                if (lever != null) lever.ApplyRemoteCountdown(e.id, e.v1.x, (ulong)e.v1.y);
+                break;
+            }
+            case EventType.DepartBoarded:
+            {
+                DepartureLever lever = FindAnyObjectByType<DepartureLever>();
+                if (lever != null) lever.ApplyRemoteBoarded(e.id, (ulong)e.v1.x);
+                break;
+            }
+            case EventType.PenaltyStop:
+                PenaltySlotUI.ReceiveRemoteResult(e.id, (ulong)e.v1.x, (int)e.v1.y);
+                break;
+            case EventType.StageRecordShare:
+                StageRecords.Receive(e.id, (ulong)e.v1.x, e.text);
+                break;
+            case EventType.EnemySpawn:
+                if (EnemyDirector.Instance != null) EnemyDirector.Instance.SpawnRemote(e.id, (int)e.v2.y, e.v1, e.v2.x);
+                break;
+            case EventType.EnemyKilled:
+                StageRecords.AddKill();
+                break;
+            case EventType.EnemyHurt:
+            {
+                EnemyBrain hurt = EnemyBrain.Find(e.id);
+                if (hurt != null) hurt.ShowHurt(e.v1);
+                break;
+            }
             case EventType.PickGrant:
                 CompletePick(e.id);
                 break;
@@ -453,11 +645,26 @@ public class GameplaySync : MonoBehaviour
             case EventType.ItemValue:
             {
                 Item item = FindItem(e.id);
-                if (item != null && int.TryParse(e.text, System.Globalization.NumberStyles.Integer,
-                        System.Globalization.CultureInfo.InvariantCulture, out int value))
+                string[] parts = (e.text ?? "").Split('|');
+                System.Globalization.CultureInfo invariant = System.Globalization.CultureInfo.InvariantCulture;
+                if (item == null || !int.TryParse(parts[0], System.Globalization.NumberStyles.Integer, invariant, out int value)) break;
+
+                // 自分が爆発させた・落とした物なら、減った額を自分の「壊した金額」に数える
+                if (parts.Length > 1 && long.TryParse(parts[1], System.Globalization.NumberStyles.Integer, invariant, out long credit)
+                    && credit >= 0 && credit == LocalSeat)
                 {
-                    item.ApplyDamagedValue(value);
+                    StageRecords.AddBroken(item.CurrentValue - Mathf.Max(0, value));
                 }
+                item.ApplyDamagedValue(value);
+                break;
+            }
+            case EventType.BoxHit:
+            {
+                if (networkManager == null || (ulong)e.id != networkManager.LocalClientId) break;
+                PlayerController pc = FindAnyObjectByType<PlayerController>();
+                if (pc == null) break;
+                pc.TakeDamage(e.v1.x, "HIT BY BOX", (long)e.v1.z);
+                pc.Stun(e.v1.y);
                 break;
             }
             case EventType.PlayerStun:
@@ -506,7 +713,7 @@ public class GameplaySync : MonoBehaviour
                         System.Globalization.CultureInfo.InvariantCulture, out int reward))
                 {
                     SlotWinTier tier = (SlotWinTier)Mathf.Clamp((int)e.v1.x, 0, (int)SlotWinTier.Jackpot);
-                    slot.PlayRemoteWin(tier, reward, e.v1.y, e.v1.z);
+                    slot.PlayRemoteWin(tier, reward, e.v1.y, e.v1.z, e.v2.x);
                 }
                 break;
             }
@@ -658,5 +865,7 @@ public class GameplaySync : MonoBehaviour
 
         BombBox bomb = obj.GetComponent<BombBox>();
         if (bomb != null && fuse >= 0f) bomb.SetRemaining(fuse);
+        if (bomb != null && parts.Length > 3 && long.TryParse(parts[3], System.Globalization.NumberStyles.Integer, invariant, out long owner))
+            bomb.OwnerId = owner;
     }
 }

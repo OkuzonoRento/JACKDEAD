@@ -4,7 +4,7 @@ using TMPro;
 /// <summary>
 /// タイトルのメインメニューの配置（R.E.P.O. のタイトルのような、左端にそろえた文字だけのリスト）。
 /// ・ロゴは左上
-/// ・項目は上から HOST GAME / JOIN GAME、（空き）、SINGLE PLAY、（空き）、SETTING / QUIT
+/// ・項目は上から HOST GAME / JOIN GAME、（空き）、SINGLE PLAY / TUTORIAL、（空き）、SETTING / QUIT
 /// ・ホバーの動き（右へスライド・赤くなる・トランプのマーク）は CasinoButtonEffect のまま
 ///
 /// 配置はエディタ（Assets/Editor/TitleSceneBake.cs）がシーンに保存する。実行時には何も動かさない。
@@ -30,7 +30,7 @@ public static class TitleMenuLayout
         return null;
     }
 
-    /// <summary>メニューの項目とロゴを並べる。all にはメニューのボタン（HOST / JOIN / SINGLE / SETTING / QUIT）をすべて入れる</summary>
+    /// <summary>メニューの項目とロゴを並べる。all にはメニューのボタン（HOST / JOIN / SINGLE / TUTORIAL / SETTING / QUIT）をすべて入れる</summary>
     public static void Arrange(CasinoButtonEffect[] all)
     {
         if (all == null || all.Length == 0) return;
@@ -42,6 +42,7 @@ public static class TitleMenuLayout
             Find(all, "JOIN"),
             null,
             Find(all, "SINGLE"),
+            Find(all, "TUTORIAL"),
             null,
             Find(all, "SETTING"),
             Find(all, "QUIT"),
