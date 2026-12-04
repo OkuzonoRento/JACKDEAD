@@ -249,6 +249,9 @@ public class MapGenerator : MonoBehaviour
     private Vector2Int? spawnedBusGridPos = null;
     private int spawnedBusDirection = -1;
 
+    /// <summary>置いたトラック（後ろの通路を含む）。無ければ null</summary>
+    public Transform SpawnedBus { get; private set; }
+
     public List<GeneratedRoom> GetSpawnedRooms() => spawnedRoomList;
     public List<GameObject> GetSpawnedSlots() => spawnedSlotList;
     public Vector2Int? GetBusGridPos() => spawnedBusGridPos;
@@ -520,6 +523,7 @@ public class MapGenerator : MonoBehaviour
         spawnedSlotList.Clear();
         spawnedBusGridPos = null;
         spawnedBusDirection = -1;
+        SpawnedBus = null;
         HasSpawnLookPoint = false;
         if (gizmoDrawer != null) gizmoDrawer.Clear();
     }
@@ -1815,6 +1819,7 @@ public class MapGenerator : MonoBehaviour
 
             spawnedBusGridPos = bestCandidate.room.gridPos;
             spawnedBusDirection = bestCandidate.dir;
+            SpawnedBus = bus.transform;
 
             // 出現したときに、トラック内の掲示板（ノルマ）が最初に目に入るようにする
             DisplayTextManager board = bus.GetComponentInChildren<DisplayTextManager>();

@@ -131,9 +131,9 @@ public static class PauseUIBuilder
     private static void BuildConfirm(Transform g, string titleJa, string titleEn, bool leaveRoomNote)
     {
         LobbyUIBuilder.MakeText(g, "Title", titleJa, titleEn, 72f, LobbyUIBuilder.Accent, LobbyUIBuilder.LeftMargin, 70f, 900f, 90f, FontStyles.Bold);
-        LobbyUIBuilder.MakeText(g, "Message1", "セーブされるのはステージクリア時のみです。", "THE GAME IS SAVED ONLY WHEN YOU CLEAR A STAGE.",
+        LobbyUIBuilder.MakeText(g, "Message1", "セーブされるのは、1日をクリアしたときだけです。", "THE GAME IS SAVED ONLY WHEN YOU CLEAR A DAY.",
             40f, Color.white, LobbyUIBuilder.LeftMargin, 240f, 900f, 56f);
-        LobbyUIBuilder.MakeText(g, "Message2", "今のステージの進行は失われます。", "PROGRESS IN THE CURRENT STAGE WILL BE LOST.",
+        LobbyUIBuilder.MakeText(g, "Message2", "今日の進行は失われます。", "TODAY'S PROGRESS WILL BE LOST.",
             40f, LobbyUIBuilder.ErrorColor, LobbyUIBuilder.LeftMargin, 304f, 900f, 56f);
         if (leaveRoomNote)
             LobbyUIBuilder.MakeText(g, "LeaveNote", "部屋からも退出します。", "YOU WILL ALSO LEAVE THE ROOM.",

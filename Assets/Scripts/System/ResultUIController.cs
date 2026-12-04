@@ -180,7 +180,9 @@ public class ResultUIController : MonoBehaviour
 
         float cardStart = Time.unscaledTime;
         int stage = mapGenerator != null ? mapGenerator.CurrentStageLevel : 1;
-        string quotaLine = mapGenerator != null ? $"QUOTA  ${mapGenerator.CurrentMapQuota:N0}\n" : "";
+        string quotaLine = mapGenerator != null
+            ? Localization.T($"ノルマ  ${mapGenerator.CurrentMapQuota:N0}\n", $"QUOTA  ${mapGenerator.CurrentMapQuota:N0}\n")
+            : "";
         bool atHospital = mapGenerator != null && mapGenerator.IsHospital; // 病院から再開した
 
         GameAudio.Play(GameSound.StageStart);
@@ -195,7 +197,7 @@ public class ResultUIController : MonoBehaviour
         }
         else
         {
-            yield return ShowCard($"STAGE {stage}", stageCardColor, $"{quotaLine}{BuildDebtStatus()}");
+            yield return ShowCard(DayTitle(stage), stageCardColor, $"{quotaLine}{BuildDebtStatus()}");
         }
 
         float remainingHold = cardHoldDuration - (Time.unscaledTime - cardStart);
@@ -275,7 +277,8 @@ public class ResultUIController : MonoBehaviour
     /// <summary>クリアの見出し。ノルマ不足のまま出発したときは「?」を付ける</summary>
     private string ClearTitle(int stageLevel)
     {
-        return quotaShortfall > 0 ? $"STAGE {stageLevel} CLEAR?" : $"STAGE {stageLevel} CLEAR";
+        string title = Localization.T($"{stageLevel}日目 クリア", $"DAY {stageLevel} CLEAR");
+        return quotaShortfall > 0 ? title + "?" : title;
     }
 
     private IEnumerator PlayRepoStyleResultSequence(int clearedStageLevel, int totalCollectedAssets, int quotaAmount, int surplusMoney)
@@ -520,7 +523,22 @@ public class ResultUIController : MonoBehaviour
         resultSequenceCoroutine = StartCoroutine(StageClearTransitionRoutine(false));
     }
 
-    private const string HospitalTitle = "HOSPITAL";
+    private static string HospitalTitle => Localization.T("病院", "HOSPITAL");
+
+    // 画面では、ステージの番号は「何日目か」として見せる
+    private static string DayTitle(int day) => Localization.T($"{day}日目", $"DAY {day}");
+
+    // 倒れた理由（中では英語の名前で持っている）を、画面の言語にする
+    private static string ReasonText(string reason)
+    {
+        switch (reason)
+        {
+            case "FELL TO DEATH": return Localization.T("落下死", reason);
+            case "YOU DIED": return Localization.T("死亡", reason);
+            case "LEFT BEHIND": return Localization.T("置き去り", reason);
+            default: return reason;
+        }
+    }
 
     /// <summary>病院で出発レバーを引いた：リザルトは出さず、暗転して次のステージへ</summary>
     public void LeaveHospital()
@@ -546,7 +564,7 @@ public class ResultUIController : MonoBehaviour
         string debtStatus = BuildDebtStatus();
         bool toHospital = !fromHospital && mapGenerator != null && mapGenerator.VisitsHospitalAfter(clearedStage);
         // 病院にいる間のレベルは、次のステージの番号になっている
-        string cardTitle = fromHospital ? $"STAGE {clearedStage}" : toHospital ? HospitalTitle : $"STAGE {clearedStage + 1}";
+        string cardTitle = fromHospital ? DayTitle(clearedStage) : toHospital ? HospitalTitle : DayTitle(clearedStage + 1);
         string cardSub = fromHospital ? debtStatus : $"{ClearTitle(clearedStage)}\n{debtStatus}";
 
         if (fromHospital)
@@ -657,8 +675,8 @@ public class ResultUIController : MonoBehaviour
         if (mapGenerator == null || playerController == null || playerController.PlayerData == null) return "";
 
         return IsDebtCleared()
-            ? $"DEBT CLEARED   NET PROFIT  ${DebtAmount():N0}"
-            : $"DEBT REMAINING  ${DebtAmount():N0}";
+            ? Localization.T($"借金完済   純利益  ${DebtAmount():N0}", $"DEBT CLEARED   NET PROFIT  ${DebtAmount():N0}")
+            : Localization.T($"残りの借金  ${DebtAmount():N0}", $"DEBT REMAINING  ${DebtAmount():N0}");
     }
 
     private bool IsDebtCleared()
@@ -690,7 +708,7 @@ public class ResultUIController : MonoBehaviour
 
         int reachedStage = mapGenerator != null ? mapGenerator.CurrentStageLevel : 1;
         string debtStatus = BuildDebtStatus();
-        string reasonLine = string.IsNullOrEmpty(deathReason) ? "" : $"{deathReason}\n";
+        string reasonLine = string.IsNullOrEmpty(deathReason) ? "" : $"{ReasonText(deathReason)}\n";
 
         // クリアと同じ流れ：暗転 → タイトルカード（同じ時間）→ 次の場所へ
         yield return FadeTo(1f, fadeDuration);
@@ -699,7 +717,7 @@ public class ResultUIController : MonoBehaviour
         yield return ShowCard(
             "GAME OVER",
             new Color(0.85f, 0.05f, 0.05f, 1f),
-            $"{reasonLine}STAGE {reachedStage}\n{debtStatus}");
+            $"{reasonLine}{DayTitle(reachedStage)}\n{debtStatus}");
         yield return new WaitForSecondsRealtime(cardHoldDuration);
 
         // 次回のプレイが最初から始まるよう、進行データを初期化してからタイトルへ

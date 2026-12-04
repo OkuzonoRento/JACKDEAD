@@ -40,7 +40,7 @@ public class NetworkSession : MonoBehaviour
 {
     public const int MaxPlayers = 6;
     /// <summary>通信の中身（メッセージの種類や並び）を変えたら、必ず上げる。違う版どうしは、部屋に入れない</summary>
-    public const int CompatVersion = 10;
+    public const int CompatVersion = 11;
     public const string GameSceneName = "SampleScene";
     public const string TitleSceneName = "TitleScene";
 

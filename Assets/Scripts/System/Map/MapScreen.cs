@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Text;
 using TMPro;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -7,9 +8,10 @@ using UnityEngine.UI;
 /// <summary>
 /// 手に持つ携帯端末の地図。Tab（コントローラーはセレクト）を押している間だけ出る。出している間も歩ける。
 /// ・まだ入っていない部屋は黒いマップチップ。入ると、その部屋の詳しい見取り図（壁・家具・落とし穴）になる
-/// ・仲間が入った部屋も描かれる。自分と仲間の位置と向き、トラック、トラックまでの道しるべ、
-///   一度見つけたスクラップ（黄色の点）を出す。敵は出ない
-/// ・病院では出ない。観戦中は、見ている相手を中心にする
+/// ・自分がいつも画面の中心で、向いている方が上（地図の側が回る）。観戦中は、見ている相手が中心
+/// ・仲間が入った部屋・見つけた物も同じように描かれる（見た本人が全員へ配る）。自分と仲間の位置（丸）、
+///   トラック、トラックまでの道しるべ、スロット、一度見つけたスクラップ（黄色の点）を出す。敵は出ない
+/// ・病院では出ない
 /// 部品はゲームシーンの PlayerStatusUI の子「MapUI」に置いてある（作るのは Editor の MapScreenBuilder）。
 /// </summary>
 public class MapScreen : MonoBehaviour
@@ -32,17 +34,18 @@ public class MapScreen : MonoBehaviour
     [SerializeField] private TMP_Text stageText;
     [SerializeField] private RoomView[] rooms;
     [SerializeField] private Image[] players;
+    [Tooltip("トラックと玄関前の通路の見取り図（1マス分）")]
     [SerializeField] private RectTransform truck;
+    [SerializeField] private RawImage truckPlan;
     [SerializeField] private RectTransform[] trail;
     [SerializeField] private RectTransform[] loot;
+    [SerializeField] private RectTransform[] slotMarks;
 
     [Header("見え方")]
-    [SerializeField, Tooltip("部屋1つの大きさ（画面の画素）。全部が入らないときは、この大きさで自分を中心にする")]
-    private float followCell = 150f;
-    [SerializeField, Tooltip("部屋が少ないときの、部屋1つの大きさの上限")]
-    private float maxCell = 200f;
-    [SerializeField] private Color selfColor = Color.white;
-    [SerializeField] private Color friendColor = new Color(0.35f, 0.78f, 1f);
+    [SerializeField, Tooltip("部屋1つの大きさ（画面の画素）。マップの広さに関係なく、いつもこの大きさ")]
+    private float cellSize = 170f;
+    [SerializeField] private Color selfColor = new Color(0.2f, 0.62f, 1f);
+    [SerializeField] private Color friendColor = new Color(0.95f, 0.38f, 0.9f);
     [SerializeField, Min(0.01f), Tooltip("端末が出入りする時間（秒）")]
     private float slideSeconds = 0.16f;
 
@@ -71,6 +74,10 @@ public class MapScreen : MonoBehaviour
 
     private readonly HashSet<Vector2Int> visited = new HashSet<Vector2Int>();
     private readonly HashSet<Item> found = new HashSet<Item>();
+    private readonly HashSet<int> foundIds = new HashSet<int>(); // 見つけた物のID（仲間から届いた分も入る）
+    private int stage = -1;
+    private readonly List<(int stage, string text)> early = new List<(int, string)>(); // 先の日から先に届いた分
+    private readonly StringBuilder news = new StringBuilder();
     private readonly Dictionary<Vector2Int, MapGenerator.GeneratedRoom> grid = new Dictionary<Vector2Int, MapGenerator.GeneratedRoom>();
 
     /// <summary>地図を見ている人（自分か仲間）</summary>
@@ -92,6 +99,45 @@ public class MapScreen : MonoBehaviour
     public bool IsVisited(Vector2Int gridPos) => visited.Contains(gridPos);
     public int VisitedCount => visited.Count;
     public int FoundCount => found.Count;
+
+    /// <summary>仲間が見たもの（入った部屋と、見つけた物）。形は「R x,y」「I ID」を ; で並べたもの</summary>
+    public void Receive(int fromStage, string text)
+    {
+        if (!FindParts() || string.IsNullOrEmpty(text)) return;
+        SyncGeneration();
+        if (fromStage > map.CurrentStageLevel) early.Add((fromStage, text)); // 自分の画面がまだ次の日になっていない
+        else if (fromStage == map.CurrentStageLevel) Apply(text);
+    }
+
+    private void Apply(string text)
+    {
+        foreach (string entry in text.Split(';'))
+        {
+            if (entry.Length < 2) continue;
+            string[] numbers = entry.Substring(1).Split(',');
+            if (entry[0] == 'R' && numbers.Length == 2 && int.TryParse(numbers[0], out int x) && int.TryParse(numbers[1], out int y))
+                visited.Add(new Vector2Int(x, y));
+            else if (entry[0] == 'I' && int.TryParse(numbers[0], out int id)) foundIds.Add(id);
+        }
+    }
+
+    private void SyncGeneration()
+    {
+        if (generation == map.GenerationId) return;
+        // 次の日：探索は最初から
+        generation = map.GenerationId;
+        visited.Clear();
+        found.Clear();
+        foundIds.Clear();
+        exploreTimer = 0f;
+        stage = map.CurrentStageLevel;
+        for (int i = early.Count - 1; i >= 0; i--)
+        {
+            if (early[i].stage > stage) continue;
+            if (early[i].stage == stage) Apply(early[i].text);
+            early.RemoveAt(i);
+        }
+    }
 
     private void Awake()
     {
@@ -127,14 +173,7 @@ public class MapScreen : MonoBehaviour
     {
         if (!FindParts()) return;
 
-        if (generation != map.GenerationId)
-        {
-            // 次のステージ：探索は最初から
-            generation = map.GenerationId;
-            visited.Clear();
-            found.Clear();
-            exploreTimer = 0f;
-        }
+        SyncGeneration();
 
         exploreTimer -= Time.deltaTime;
         if (exploreTimer <= 0f)
@@ -209,16 +248,21 @@ public class MapScreen : MonoBehaviour
         }
     }
 
+    // 調べるのは自分が見ている分だけ。仲間の分は、仲間の画面から届く
     private void Explore()
     {
         if (map.IsHospital) return;
         CollectViewers();
         List<MapGenerator.GeneratedRoom> list = map.GetSpawnedRooms();
+        news.Length = 0;
 
-        foreach (Viewer viewer in viewers)
+        int mine = viewers.FindIndex(v => v.self);
+        Viewer viewer = mine >= 0 ? viewers[mine] : default;
+        if (mine >= 0)
         {
             MapGenerator.GeneratedRoom room = RoomAt(list, viewer.position);
-            if (room != null) visited.Add(room.gridPos);
+            if (room != null && visited.Add(room.gridPos))
+                news.Append('R').Append(room.gridPos.x).Append(',').Append(room.gridPos.y).Append(';');
         }
 
         found.RemoveWhere(item => item == null);
@@ -226,20 +270,26 @@ public class MapScreen : MonoBehaviour
         foreach (Item item in FindObjectsByType<Item>(FindObjectsSortMode.None))
         {
             if (found.Contains(item) || !IsLoot(item)) continue;
+            if (item.NetId != 0 && foundIds.Contains(item.NetId)) // 仲間が見つけた物
+            {
+                found.Add(item);
+                continue;
+            }
+            if (mine < 0) continue;
+
             Collider body = item.GetComponentInChildren<Collider>();
             Vector3 target = body != null ? body.bounds.center : item.transform.position + Vector3.up * 0.1f;
-            foreach (Viewer viewer in viewers)
-            {
-                Vector3 to = target - viewer.eye;
-                float distance = to.magnitude;
-                if (distance > findDistance || Vector3.Dot(to / Mathf.Max(0.001f, distance), viewer.forward) < limit) continue;
-                // 壁や家具にさえぎられていれば、見えていない
-                if (Physics.Linecast(viewer.eye, target, out RaycastHit hit, ~(1 << 2), QueryTriggerInteraction.Ignore) &&
-                    hit.collider.GetComponentInParent<Item>() != item && hit.collider.GetComponentInParent<PlayerController>() == null) continue;
-                found.Add(item);
-                break;
-            }
+            Vector3 to = target - viewer.eye;
+            float distance = to.magnitude;
+            if (distance > findDistance || Vector3.Dot(to / Mathf.Max(0.001f, distance), viewer.forward) < limit) continue;
+            // 壁や家具にさえぎられていれば、見えていない
+            if (Physics.Linecast(viewer.eye, target, out RaycastHit hit, ~(1 << 2), QueryTriggerInteraction.Ignore) &&
+                hit.collider.GetComponentInParent<Item>() != item && hit.collider.GetComponentInParent<PlayerController>() == null) continue;
+            found.Add(item);
+            if (item.NetId != 0 && foundIds.Add(item.NetId)) news.Append('I').Append(item.NetId).Append(';');
         }
+
+        if (news.Length > 0) GameplaySync.NotifyMapDiscover(map.CurrentStageLevel, news.ToString());
     }
 
     // 地図に出す物：売れる物（装備と爆弾は出さない。手に持っている見た目は子になっているので数えない）
@@ -279,42 +329,22 @@ public class MapScreen : MonoBehaviour
         bool hasTruck = truckBoard != null && map.GetBusGridPos().HasValue;
         Vector3 truckPosition = hasTruck ? truckBoard.CargoPoint(0.5f, 0.5f) : Vector3.zero;
 
-        // 全体の範囲（m）
         float tile = map.TileSize;
-        Vector2 min = new Vector2(float.MaxValue, float.MaxValue), max = new Vector2(float.MinValue, float.MinValue);
-        void Include(Vector3 point, float half)
-        {
-            min = Vector2.Min(min, new Vector2(point.x - half, point.z - half));
-            max = Vector2.Max(max, new Vector2(point.x + half, point.z + half));
-        }
         grid.Clear();
-        foreach (MapGenerator.GeneratedRoom room in list)
-        {
-            grid[room.gridPos] = room;
-            Include(room.worldPos, tile * 0.5f);
-        }
-        if (hasTruck) Include(truckPosition, tile * 0.3f);
+        foreach (MapGenerator.GeneratedRoom room in list) grid[room.gridPos] = room;
 
-        // 全部が入る大きさ。小さくなりすぎるときは、見ている人を中心にする
-        Vector2 size = view.rect.size;
-        Vector2 tiles = (max - min) / tile;
-        float fit = Mathf.Min(size.x / (tiles.x + 0.2f), size.y / (tiles.y + 0.2f));
-        float cell = fit >= followCell * 0.75f ? Mathf.Min(fit, maxCell) : followCell;
+        // 中心の人をいつも画面の真ん中に置き、向いている方が上になるように地図を回す
+        float cell = cellSize;
         float scale = cell / tile; // 1m の画素数
-
-        Vector2 middle = (min + max) * 0.5f;
-        if (fit < followCell * 0.75f && hasFocus)
-        {
-            Vector2 half = size * 0.5f / scale;
-            Vector2 at = new Vector2(focus.position.x, focus.position.z);
-            // 地図の端より外は、なるべく映さない（端の部屋にいるときも、自分が画面の端に寄りすぎないように、少し外まで映す）
-            Vector2 slack = half * 0.6f;
-            middle.x = max.x - min.x <= half.x * 2f ? middle.x : Mathf.Clamp(at.x, min.x + half.x - slack.x, max.x - half.x + slack.x);
-            middle.y = max.y - min.y <= half.y * 2f ? middle.y : Mathf.Clamp(at.y, min.y + half.y - slack.y, max.y - half.y + slack.y);
-        }
-        content.anchoredPosition = -middle * scale;
+        Vector3 center = hasFocus ? focus.position : player.transform.position;
+        float yaw = hasFocus ? focus.yaw : player.transform.eulerAngles.y;
+        Quaternion turn = Quaternion.Euler(0f, 0f, yaw);
+        Quaternion upright = Quaternion.Inverse(turn); // 地図が回っても、字や印は立てたままにする
 
         Vector2 Spot(Vector3 world) => new Vector2(world.x, world.z) * scale;
+
+        content.localRotation = turn;
+        content.anchoredPosition = -(Vector2)(turn * (Vector3)Spot(center));
 
         // 部屋
         for (int i = 0; i < rooms.Length; i++)
@@ -352,9 +382,31 @@ public class MapScreen : MonoBehaviour
             }
         }
 
-        // トラック
-        SetActive(truck.gameObject, hasTruck);
-        if (hasTruck) truck.anchoredPosition = Spot(truckPosition);
+        // トラックと通路：置いてあるマスに、置いた向きで図を重ねる（部屋に入っていなくても出す）
+        Transform bus = map.SpawnedBus;
+        SetActive(truck.gameObject, hasTruck && bus != null);
+        if (hasTruck && bus != null)
+        {
+            truck.anchoredPosition = Spot(bus.position);
+            truck.sizeDelta = new Vector2(cell, cell);
+            truck.localRotation = Quaternion.Euler(0f, 0f, -bus.eulerAngles.y);
+        }
+
+        // スロット（入った部屋にある台）
+        List<GameObject> machines = map.GetSpawnedSlots();
+        int marked = 0;
+        foreach (GameObject machine in machines)
+        {
+            if (marked >= slotMarks.Length) break;
+            if (machine == null || !machine.activeInHierarchy) continue;
+            MapGenerator.GeneratedRoom room = RoomAt(list, machine.transform.position);
+            if (room == null || !visited.Contains(room.gridPos)) continue;
+            slotMarks[marked].anchoredPosition = Spot(machine.transform.position);
+            slotMarks[marked].localRotation = upright;
+            SetActive(slotMarks[marked].gameObject, true);
+            marked++;
+        }
+        for (int i = marked; i < slotMarks.Length; i++) SetActive(slotMarks[i].gameObject, false);
 
         // 見つけたスクラップ
         int dots = 0;
@@ -372,7 +424,7 @@ public class MapScreen : MonoBehaviour
         }
         for (int i = dots; i < loot.Length; i++) SetActive(loot[i].gameObject, false);
 
-        DrawTrail(list, hasFocus && hasTruck, focus.position, truckPosition, Spot);
+        DrawTrail(list, hasTruck, center, truckPosition, Spot);
 
         // 自分と仲間
         int marks = 0;
@@ -383,7 +435,6 @@ public class MapScreen : MonoBehaviour
             SetActive(mark.gameObject, true);
             bool main = hasFocus && viewer.seat == focus.seat;
             mark.rectTransform.anchoredPosition = Spot(viewer.position);
-            mark.rectTransform.localRotation = Quaternion.Euler(0f, 0f, -viewer.yaw);
             mark.color = main ? selfColor : friendColor;
         }
         for (int i = marks; i < players.Length; i++) SetActive(players[i].gameObject, false);
@@ -391,7 +442,7 @@ public class MapScreen : MonoBehaviour
         for (int i = 0; i < marks && i < viewers.Count; i++)
             if (hasFocus && viewers[i].seat == focus.seat) players[i].transform.SetAsLastSibling();
 
-        if (stageText != null) stageText.text = $"STAGE {map.CurrentStageLevel}";
+        if (stageText != null) stageText.text = Localization.T($"{map.CurrentStageLevel}日目", $"DAY {map.CurrentStageLevel}");
     }
 
     // トラックまでの道しるべ：部屋の出入口をたどる点の列
@@ -411,7 +462,7 @@ public class MapScreen : MonoBehaviour
                 points.Add(spot(to));
 
                 const float Gap = 18f;
-                float skip = Gap * 1.3f; // 矢印の近くは空ける
+                float skip = Gap * 1.6f; // 自分の丸の近くは空ける
                 for (int i = 1; i < points.Count && used < trail.Length; i++)
                 {
                     Vector2 a = points[i - 1], b = points[i];

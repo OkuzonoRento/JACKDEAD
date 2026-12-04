@@ -174,7 +174,7 @@ public static class ResultSheetBuilder
         ui.numberText = Text(paper, "Number", "No.001", 26f, Sub, 30f, 22f, 200f, 34f, TextAlignmentOptions.MidlineLeft);
         ui.addressText = Text(paper, "Address", "依頼主 → 回収員各位", 28f, Sub, 36f, 126f, 480f, 36f, TextAlignmentOptions.MidlineLeft);
         Bar(paper, "Rule", Ink, 30f, 168f, W - 60f, 4f);
-        TextMeshProUGUI heading = Text(paper, "Heading", "STAGE 1 CLEAR", 60f, Ink, 30f, 184f, W - 60f, 86f, TextAlignmentOptions.Center);
+        TextMeshProUGUI heading = Text(paper, "Heading", "1日目 クリア", 60f, Ink, 30f, 184f, W - 60f, 86f, TextAlignmentOptions.Center);
 
         string[] names = { "Collected", "Quota", "Surplus", "Debt" };
         string[] labels = { "回収額", "本日のノルマ", "手元に残る金", "借金の残り" };

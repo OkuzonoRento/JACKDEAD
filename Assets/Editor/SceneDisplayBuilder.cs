@@ -118,7 +118,7 @@ public static class SceneDisplayBuilder
         card.fontSize = 110f;
         card.color = new Color(0.85f, 0.05f, 0.05f, 1f);
         card.raycastTarget = false;
-        card.text = "STAGE 1\n<size=40%><color=#CCCCCC>QUOTA  $500</color></size>";
+        card.text = "1日目\n<size=40%><color=#CCCCCC>ノルマ  $500</color></size>";
         Stretch(card.rectTransform);
         card.gameObject.SetActive(false);
 

@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using TMPro;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -22,7 +23,7 @@ public static class MapScreenBuilder
     private const string FontPath = "Assets/Fonts/DotGothic16 Dynamic SDF.asset";
     private const string Tag = "[MapScreenBuilder] ";
 
-    private const int RoomSlots = 64, PlayerSlots = 8, TrailSlots = 90, LootSlots = 120;
+    private const int RoomSlots = 64, PlayerSlots = 8, TrailSlots = 90, LootSlots = 120, SlotSlots = 24;
     private const int PlanSize = 256;          // 見取り図の画素数（1辺）
     private const float RoomHalf = 10f;        // 部屋の半分の大きさ（m）
     private const float CutHeight = 1.0f;      // この高さで切った形を、壁の線にする
@@ -67,9 +68,21 @@ public static class MapScreenBuilder
             BuildPlans(generator.allMapChips, force);
 
             MapScreen existing = Find<MapScreen>(scene);
-            if (existing != null && !force) return;
+            // 古い作りの端末（スロットの印やトラックの図がない・「車」の札がある）は、作り直す
+            if (existing != null && !force && new SerializedObject(existing).FindProperty("slotMarks").arraySize > 0 &&
+                new SerializedObject(existing).FindProperty("truckPlan").objectReferenceValue != null &&
+                existing.GetComponentsInChildren<Transform>(true).All(t => t.name != "Badge")) return;
             if (existing != null) Object.DestroyImmediate(existing.gameObject);
-            if (!BuildScreen(scene, ui)) return;
+            GameObject bus = new SerializedObject(generator).FindProperty("busPrefab").objectReferenceValue as GameObject;
+            if (bus == null)
+            {
+                Debug.LogWarning(Tag + "MapGenerator にトラックのプレハブがありません。");
+                return;
+            }
+            // トラックと玄関前の通路の見取り図（プレハブの向きのまま。画面では、置いた向きに回す）
+            Directory.CreateDirectory(PlanFolder);
+            Texture2D truckPicture = SavePlan($"{PlanFolder}/truck.png", DrawPlan(bus, Quaternion.identity, false));
+            if (!BuildScreen(scene, ui, truckPicture)) return;
 
             AssetDatabase.SaveAssets();
             EditorSceneManager.MarkSceneDirty(scene);
@@ -106,22 +119,9 @@ public static class MapScreenBuilder
             if (chip == null || chip.chipPrefab == null || (!force && chip.plan != null)) continue;
 
             string path = $"{PlanFolder}/{chip.name}.png";
-            Texture2D picture = DrawPlan(chip.chipPrefab, chip.name.EndsWith("_pit"));
-            File.WriteAllBytes(path, picture.EncodeToPNG());
-            Object.DestroyImmediate(picture);
-            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
-
-            TextureImporter importer = (TextureImporter)AssetImporter.GetAtPath(path);
-            importer.textureType = TextureImporterType.Default;
-            importer.alphaIsTransparency = true;
-            importer.mipmapEnabled = false;
-            importer.wrapMode = TextureWrapMode.Clamp;
-            importer.filterMode = FilterMode.Bilinear;
-            importer.npotScale = TextureImporterNPOTScale.None;
-            importer.textureCompression = TextureImporterCompression.Uncompressed;
-            importer.SaveAndReimport();
-
-            chip.plan = AssetDatabase.LoadAssetAtPath<Texture2D>(path);
+            // 部屋は、マップを作るときと同じ向き（回転 0 度）で置く
+            Texture2D picture = DrawPlan(chip.chipPrefab, Quaternion.Euler(-90f, 0f, 0f), chip.name.EndsWith("_pit"));
+            chip.plan = SavePlan(path, picture);
             EditorUtility.SetDirty(chip);
             made++;
         }
@@ -130,9 +130,27 @@ public static class MapScreenBuilder
         Debug.Log(Tag + $"部屋の見取り図を {made} 枚作りました。");
     }
 
-    // 部屋のプレハブを置いて、上から見た図にする（白一色で、濃さで見分ける。色は画面の側で付ける）
+    private static Texture2D SavePlan(string path, Texture2D picture)
+    {
+        File.WriteAllBytes(path, picture.EncodeToPNG());
+        Object.DestroyImmediate(picture);
+        AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+
+        TextureImporter importer = (TextureImporter)AssetImporter.GetAtPath(path);
+        importer.textureType = TextureImporterType.Default;
+        importer.alphaIsTransparency = true;
+        importer.mipmapEnabled = false;
+        importer.wrapMode = TextureWrapMode.Clamp;
+        importer.filterMode = FilterMode.Bilinear;
+        importer.npotScale = TextureImporterNPOTScale.None;
+        importer.textureCompression = TextureImporterCompression.Uncompressed;
+        importer.SaveAndReimport();
+        return AssetDatabase.LoadAssetAtPath<Texture2D>(path);
+    }
+
+    // 部屋（やトラック）のプレハブを置いて、上から見た図にする（白一色で、濃さで見分ける。色は画面の側で付ける）
     /// <param name="hasPits">落とし穴のある部屋（床に囲まれた、床の無い所を、斜めの線にする）</param>
-    private static Texture2D DrawPlan(GameObject prefab, bool hasPits)
+    private static Texture2D DrawPlan(GameObject prefab, Quaternion rotation, bool hasPits)
     {
         const byte None = 0, Floor = 1, Thing = 2, Wall = 3;
         byte[] cells = new byte[PlanSize * PlanSize];
@@ -178,8 +196,7 @@ public static class MapScreenBuilder
         Scene stage = EditorSceneManager.NewPreviewScene();
         try
         {
-            // マップを作るときと同じ向き（回転 0 度）で置く
-            GameObject room = Object.Instantiate(prefab, Vector3.zero, Quaternion.Euler(-90f, 0f, 0f));
+            GameObject room = Object.Instantiate(prefab, Vector3.zero, rotation);
             SceneManager.MoveGameObjectToScene(room, stage);
 
             foreach (MeshFilter filter in room.GetComponentsInChildren<MeshFilter>(false))
@@ -275,7 +292,7 @@ public static class MapScreenBuilder
 
     // ───────── 端末 ─────────
 
-    private static bool BuildScreen(Scene scene, PlayerUIController ui)
+    private static bool BuildScreen(Scene scene, PlayerUIController ui, Texture2D truckPicture)
     {
         TMP_FontAsset font = AssetDatabase.LoadAssetAtPath<TMP_FontAsset>(FontPath);
         BodyVisionUI vision = Find<BodyVisionUI>(scene);
@@ -304,13 +321,13 @@ public static class MapScreenBuilder
         });
         Sprite circle = Art("circle", 32, 32, (x, y) =>
             new Color(1f, 1f, 1f, Mathf.Clamp01(15.5f - new Vector2(x - 15.5f, y - 15.5f).magnitude)));
-        Sprite arrow = Art("arrow", 48, 48, (x, y) =>
+        Sprite person = Art("player", 48, 48, (x, y) =>
         {
-            // 上を向いた矢じり
-            float px = Mathf.Abs(x - 23.5f), py = y - 23.5f;
-            bool inside = py <= 22f - px * 2.1f && py >= -17f + Mathf.Max(0f, 12f - px * 1.3f) && px <= 17f;
-            bool core = py <= 18f - px * 2.4f && py >= -13f + Mathf.Max(0f, 13f - px * 1.35f) && px <= 14f;
-            return !inside ? Color.clear : core ? Color.white : new Color(0.03f, 0.1f, 0.08f);
+            // 人の印：白い丸に、暗いふち（色は表示のときに掛ける）
+            float r = new Vector2(x - 23.5f, y - 23.5f).magnitude;
+            Color color = Color.Lerp(Color.white, new Color(0.02f, 0.05f, 0.08f), Mathf.Clamp01(r - 17f));
+            color.a = Mathf.Clamp01(23.5f - r);
+            return color;
         });
         Sprite chip = Art("chip", 64, 64, (x, y) =>
         {
@@ -414,22 +431,36 @@ public static class MapScreenBuilder
             dot.gameObject.SetActive(false);
         }
 
-        // トラック：荷台と運転席
-        RectTransform truck = Box(content, "Truck", 0f, 0f, 64f, 36f);
-        Picture(truck, "Cargo", 0f, 0f, 64f, 36f, null, Green);
-        Picture(truck, "Cab", -42f, 0f, 14f, 24f, null, Green);
-        Label(truck, "Label", 0f, 0f, 64f, 36f, 28f, ScreenColor, "車", TextAlignmentOptions.Center);
+        // スロット：赤い台に「7」
+        RectTransform slotList = Box(content, "Slots", 0f, 0f, 10f, 10f);
+        RectTransform[] slotMarks = new RectTransform[SlotSlots];
+        for (int i = 0; i < SlotSlots; i++)
+        {
+            Image mark = Picture(slotList, "Slot" + (i + 1), 0f, 0f, 34f, 34f, null, new Color(0.88f, 0.16f, 0.14f));
+            Picture(mark.transform, "Face", 0f, 0f, 26f, 26f, null, new Color(1f, 0.96f, 0.9f));
+            Label(mark.transform, "Seven", 0f, 0f, 34f, 34f, 28f, new Color(0.75f, 0.06f, 0.05f), "7", TextAlignmentOptions.Center);
+            slotMarks[i] = mark.rectTransform;
+            mark.gameObject.SetActive(false);
+        }
+
+        // トラックと玄関前の通路（1マス分の見取り図）。部屋と同じ重なりの順（点線や印より下）
+        RectTransform truck = Box(content, "Truck", 0f, 0f, 170f, 170f);
+        truck.SetSiblingIndex(roomList.GetSiblingIndex() + 1);
+        RawImage truckPlan = Box(truck, "Plan", 0f, 0f, 10f, 10f).gameObject.AddComponent<RawImage>();
+        LobbyUIBuilder.Stretch(truckPlan.rectTransform);
+        truckPlan.texture = truckPicture;
+        truckPlan.color = Green;
 
         RectTransform playerList = Box(content, "Players", 0f, 0f, 10f, 10f);
         Image[] players = new Image[PlayerSlots];
         for (int i = 0; i < PlayerSlots; i++)
         {
-            players[i] = Picture(playerList, "Player" + (i + 1), 0f, 0f, 44f, 44f, arrow, Color.white);
+            players[i] = Picture(playerList, "Player" + (i + 1), 0f, 0f, 32f, 32f, person, Color.white);
             players[i].gameObject.SetActive(false);
         }
 
         Picture(screen.transform, "StageBack", -345f, 288f, 210f, 54f, null, new Color(ScreenColor.r, ScreenColor.g, ScreenColor.b, 0.92f));
-        TextMeshProUGUI stageText = Label(screen.transform, "Stage", -285f, 285f, 300f, 50f, 38f, Green, "STAGE 1", TextAlignmentOptions.Left);
+        TextMeshProUGUI stageText = Label(screen.transform, "Stage", -285f, 285f, 300f, 50f, 38f, Green, "1日目", TextAlignmentOptions.Left);
         RawImage scan = BodyBetBuilder.Tiled(screen.transform, "Scanlines", lines, new Color(0f, 0f, 0f, 0.18f));
         scan.uvRect = new Rect(0f, 0f, 1f, 650f / 6f);
 
@@ -443,6 +474,10 @@ public static class MapScreenBuilder
         BodyBetBuilder.Set(serialized, "content", content);
         BodyBetBuilder.Set(serialized, "stageText", stageText);
         BodyBetBuilder.Set(serialized, "truck", truck);
+        BodyBetBuilder.Set(serialized, "truckPlan", truckPlan);
+        SerializedProperty slotProperty = serialized.FindProperty("slotMarks");
+        slotProperty.arraySize = slotMarks.Length;
+        for (int i = 0; i < slotMarks.Length; i++) slotProperty.GetArrayElementAtIndex(i).objectReferenceValue = slotMarks[i];
         SerializedProperty roomProperty = serialized.FindProperty("rooms");
         roomProperty.arraySize = rooms.Length;
         for (int i = 0; i < rooms.Length; i++)

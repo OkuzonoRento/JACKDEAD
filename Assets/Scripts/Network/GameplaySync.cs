@@ -48,7 +48,8 @@ public class GameplaySync : MonoBehaviour
         EnemySpawn = 28,      // id = 新しい敵のNetId / v1 = 位置 / v2 = (向きY, 最初に出した順の番号, 0)。出直し。ホスト → 参加者
         BoxHit = 29,          // id = 当てられたプレイヤーの席番号 / v1 = (ダメージ, スタン秒数, 箱の持ち主の席番号)。箱を受け持つ人 → 当てられた人
         GunFire = 30,         // id = 撃った人の席番号 / v1 = 銃口の位置 / v2 = 向き / text = 散らばりの番号。撃った本人 → 全員
-        GunHit = 31           // id = 撃たれたプレイヤーの席番号 / v1 = 吹き飛ぶ速さ / v2 = (ダメージ, 撃った人の席番号, 0)。撃った本人 → 撃たれた人
+        GunHit = 31,          // id = 撃たれたプレイヤーの席番号 / v1 = 吹き飛ぶ速さ / v2 = (ダメージ, 撃った人の席番号, 0)。撃った本人 → 撃たれた人
+        MapDiscover = 32      // id = ステージ番号 / text = 地図で新しく分かったもの（「R x,y」＝入った部屋、「I ID」＝見つけた物。; で区切る）。見た本人 → 全員
     }
 
     private struct NetEvent
@@ -342,6 +343,13 @@ public class GameplaySync : MonoBehaviour
         {
             type = EventType.Explosion, id = (int)(LocalSeat + 1), v1 = position, v2 = new Vector3(radius, damage, 0f)
         });
+    }
+
+    /// <summary>自分が地図で新しく見たものを、全員へ配る</summary>
+    public static void NotifyMapDiscover(int stage, string text)
+    {
+        if (Instance == null || string.IsNullOrEmpty(text)) return;
+        Instance.Send(new NetEvent { type = EventType.MapDiscover, id = stage, text = text });
     }
 
     /// <summary>自分の席番号（マルチプレイでなければ -1）</summary>
@@ -707,6 +715,12 @@ public class GameplaySync : MonoBehaviour
                 if (pc == null) break;
                 pc.TakeDamage(e.v2.x, "SHOT", (long)e.v2.y);
                 pc.Launch(e.v1, 1f);
+                break;
+            }
+            case EventType.MapDiscover:
+            {
+                MapScreen screen = FindAnyObjectByType<MapScreen>();
+                if (screen != null) screen.Receive(e.id, e.text);
                 break;
             }
             case EventType.PlayerStun:
