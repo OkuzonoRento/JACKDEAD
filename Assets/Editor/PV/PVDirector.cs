@@ -16,9 +16,9 @@ using Object = UnityEngine.Object;
 /// PV の場面づくりと進行。Evaluate(秒) を呼ぶと、その時刻のカメラ・光・役者・テロップになる（時刻だけで決まるので、どこからでも描ける）。
 /// 場面の秒数は PVAudio の音の時刻とそろえている。映すのは、実装済みの要素だけ。
 /// </summary>
-public class PVDirector : IDisposable
+public partial class PVDirector : IDisposable
 {
-    public const float Length = 60f;
+    public const float Length = 64f;
 
     private const int MapLevel = 8;
     private const int MapSeed = 20261126;
@@ -82,6 +82,7 @@ public class PVDirector : IDisposable
         Physics.SyncTransforms();
         BuildPath();
         BuildSlotWin();
+        BuildNewScenes();
         SetPlaceholderTexts();
         Summary = $"rooms={rooms.Count} slots={generator.GetSpawnedSlots().Count} path={path.Total:F1}m bounds={mapBounds.size} spawn={generator.PlayerSpawnPoint} truck={(truck != null ? truck.position + " bounds=" + BoundsOf(truck.gameObject) + " renderers=" + truck.GetComponentsInChildren<Renderer>(false).Length : "なし")}\nloot={lootPosition} p0={path.At(path.Total * 0.42f)} truckTexts: {truckTexts}\nsantaArm={santa.HasArm}";
     }
@@ -106,7 +107,7 @@ public class PVDirector : IDisposable
         foreach (SlotMachineController slot in Object.FindObjectsByType<SlotMachineController>(FindObjectsSortMode.None))
         {
             TMPro.TMP_Text[] bets = slot.GetComponentsInChildren<TMPro.TMP_Text>(true).Where(x => x.text.Contains("123456")).ToArray();
-            for (int i = 0; i < bets.Length; i++) bets[i].text = "$" + generator.ScaleToCurrentPrice(new[] { 100, 500, 1000 }[i % 3]).ToString("N0");
+            for (int i = 0; i < bets.Length; i++) bets[i].text = "$" + generator.ScaleToCurrentPrice(new[] { 1000, 5000, 10000 }[i % 3]).ToString("N0");
             Transform label = slot.transform.Find("RarityLabel");
             if (label != null) label.gameObject.SetActive(false);
         }
@@ -460,17 +461,21 @@ public class PVDirector : IDisposable
         ResetWorld();
         ui.Clear();
 
-        if (t < 6f) Opening(t);
-        else if (t < 11f) MapBirth(t);
-        else if (t < 15f) Arrival(t);
-        else if (t < 21.5f) Explore(t);
-        else if (t < 25f) PickUp(t);
-        else if (t < 35f) Gamble(t);
-        else if (t < 38.5f) Silence(t);
-        else if (t < 46f) Chase(t);
-        else if (t < 51.5f) Crew(t);
-        else if (t < 55f) Caught(t);
-        else Logo(t);
+        // 引数は、各場面の中の時刻（前の構成の時刻のまま。切り詰めた分は、ここでずらす・詰める）
+        if (t < 4.5f) Opening(t);
+        else if (t < 8f) MapBirth(6f + (t - 4.5f) * 5f / 3.5f);
+        else if (t < 11f) Arrival(11f + (t - 8f) * 4f / 3f);
+        else if (t < 15f) Explore(15f + (t - 11f));
+        else if (t < 18f) PickUp(21.5f + (t - 15f) * 3.5f / 3f);
+        else if (t < 26f) Gamble(27f + (t - 18f));
+        else if (t < 31f) BodyBet(t - 26f);
+        else if (t < 34f) Silence(35f + (t - 31f) * 3.5f / 3f);
+        else if (t < 40.5f) Chase(39.5f + (t - 34f));
+        else if (t < 45f) Shotgun(t - 40.5f);
+        else if (t < 49.5f) Crew(47f + (t - 45f));
+        else if (t < 54f) Hospital(t - 49.5f);
+        else if (t < 57f) Caught(52f + (t - 54f));
+        else Logo(t - 57f);
     }
 
     private void ResetWorld()
@@ -492,6 +497,7 @@ public class PVDirector : IDisposable
         RenderSettings.ambientLight = new Color(0.07f, 0.07f, 0.11f);
         if (mapSlot != null) mapSlot.Idle();
         titleSlot.Idle();
+        ResetNewScenes();
     }
 
     // 0–6秒：暗闇に浮かぶスロット台
@@ -511,8 +517,8 @@ public class PVDirector : IDisposable
         Point(lampC, focus - titleSlot.Front * 1.5f + Vector3.up * 1.8f, new Color(0.5f, 0.2f, 1f), 10f * on, 7f);
 
         ui.Fade(1f - Smooth((t - 0.2f) / 1.0f));
-        ui.Caption("借金を、返せ。", t, 2.4f, 5.6f);
-        if (t > 5.65f) ui.Fade((t - 5.65f) / 0.35f);
+        ui.Caption("借金を、返せ。", t, 1.9f, 4.3f);
+        if (t > 4.15f) ui.Fade((t - 4.15f) / 0.35f);
     }
 
     // 6–11秒：マップが組み上がる（上空から）
@@ -646,8 +652,8 @@ public class PVDirector : IDisposable
         Point(lampB, focus + slot.Front * 1.3f - right * 1.2f + Vector3.up * 0.7f, new Color(1f, 0.75f, 0.2f), 3f, 6f);
         Point(lampC, focus + slot.Front * 0.8f + Vector3.up * 1.3f, new Color(0.9f, 0.9f, 1f), 1.2f, 4f);
 
-        ui.Fade(1f - Smooth(s / 0.35f));
-        ui.Caption("足りなければ、賭けろ。", t, 25.7f, 29.3f);
+        ui.Fade(1f - Smooth((s - 2f) / 0.35f));
+        ui.Caption("足りなければ、賭けろ。", t, 27.4f, 30.4f);
         if (w >= 0f) ui.Flash(new Color(1f, 0.75f, 0.85f), 0.6f * Mathf.Clamp01(1f - w / 0.35f));
         if (s > 9.75f) ui.Fade((s - 9.75f) / 0.25f);
     }
@@ -738,8 +744,8 @@ public class PVDirector : IDisposable
             ui.Flash(Color.Lerp(new Color(1f, 0.9f, 0.7f), new Color(0.8f, 0.02f, 0.02f), Mathf.Clamp01(w / 0.35f)), Mathf.Max(1f - w / 0.5f, 0.45f * Mathf.Clamp01(1f - w / 1.6f)));
             if (w > 1.45f) ui.Fade((w - 1.45f) / 0.4f);
         }
-        ui.Fade(s < 0.15f ? 1f - s / 0.15f : 0f);
-        ui.Caption("逃げろ。", t, 39.1f, 41.4f);
+        ui.Fade(s < 1.25f ? 1f - Smooth((s - 1f) / 0.25f) : 0f);
+        ui.Caption("逃げろ。", t, 39.7f, 41.8f);
     }
 
     // 46–51.5秒：仲間と一緒に
@@ -814,8 +820,8 @@ public class PVDirector : IDisposable
             Point(lampB, boxTarget, new Color(1f, 0.5f, 0.12f), 100f * Mathf.Clamp01(1f - w / 0.6f), 14f);
             ui.Flash(new Color(1f, 0.75f, 0.4f), 0.6f * Mathf.Clamp01(1f - w / 0.3f));
         }
-        ui.Fade(1f - Smooth(s / 0.25f));
-        ui.Caption("仲間と、生きて帰れ。", t, 46.5f, 50.7f);
+        ui.Fade(1f - Smooth((s - 1f) / 0.25f));
+        ui.Caption("仲間と、生きて帰れ。", t, 47.3f, 50.7f);
         if (s > 5.2f) ui.Fade((s - 5.2f) / 0.3f);
     }
 
@@ -850,29 +856,30 @@ public class PVDirector : IDisposable
                 ui.Text("死亡", new Vector2(0f, 20f), 230f + (w - 0.95f) * 20f, new Color(0.82f, 0.04f, 0.04f, a), 20f);
             }
         }
-        ui.Fade(s < 0.25f ? 1f - s / 0.25f : 0f);
+        ui.Fade(s < 0.75f ? 1f - (s - 0.5f) / 0.25f : 0f);
     }
 
-    // 55–60秒：タイトル
-    private void Logo(float t)
+    // 57–64秒：タイトル。リールが1つずつ止まって 777 → そろった目を少し見せてから、ロゴ
+    private void Logo(float s)
     {
-        float s = t - 55f;
+        const float stopped = 2.6f; // 最後の列が止まる（左から 1.3 / 1.95 / 2.6 秒）
+        const float logo = 3.3f;
         RenderSettings.ambientLight = new Color(0.01f, 0.006f, 0.014f);
         Vector3 focus = titleSlot.ReelCenter;
-        Vector3 dir = Quaternion.Euler(0f, Mathf.Lerp(-12f, 6f, s / 5f), 0f) * titleSlot.Front;
-        Look(focus + dir * Mathf.Lerp(4.2f, 4.9f, s / 5f) + Vector3.up * 0.2f, focus, 48f);
-        titleSlot.Spin(s, 0.2f, 1.4f, new[] { 0, 0, 0 });
+        Vector3 dir = Quaternion.Euler(0f, Mathf.Lerp(-12f, 6f, s / 7f), 0f) * titleSlot.Front;
+        Look(focus + dir * Mathf.Lerp(3.9f, 4.9f, s / 7f) + Vector3.up * 0.2f, focus, 48f);
+        titleSlot.Spin(s, 0.35f, stopped, new[] { 0, 0, 0 });
 
         Vector3 right = Vector3.Cross(Vector3.up, titleSlot.Front);
-        float on = s > 1.4f ? 1f : 0.35f;
+        float on = s > stopped ? 1f : 0.35f;
         Point(lampA, focus + titleSlot.Front * 1.2f + right * 2.2f + Vector3.up, new Color(1f, 0.08f, 0.08f), 5f * on, 8f);
         Point(lampB, focus + titleSlot.Front * 1.2f - right * 2.2f, new Color(1f, 0.65f, 0.15f), 3.5f * on, 8f);
 
         // 台は暗くして、上にロゴを置く
-        ui.Fade(Mathf.Max(1f - Smooth(s / 0.4f), 0.55f * Smooth((s - 1.1f) / 0.5f)));
-        if (s > 1.4f)
+        ui.Fade(Mathf.Max(1f - Smooth(s / 0.4f), 0.55f * Smooth((s - logo + 0.3f) / 0.5f)));
+        if (s > logo)
         {
-            float w = s - 1.4f;
+            float w = s - logo;
             float pop = 1f + 0.35f * Mathf.Clamp01(1f - w / 0.22f);
             if (w < 0.35f) // 最初の一瞬は、色ずれ
             {
@@ -1086,6 +1093,7 @@ public class PVSlot
     private readonly MapGenerator generator;
 
     public SlotMachineController Controller => controller;
+    public GameObject Root => root;
     public SlotReelScroller[] ReelScrollers => reels;
 
     public Vector3 ReelCenter
@@ -1270,6 +1278,25 @@ public class PVActor : IDisposable
     }
 
     public void Hide() { body.SetActive(false); }
+
+    /// <summary>体の色を、当たったときの赤い光へ寄せる（0 = 元の色。EnemyHitReaction と同じ色）</summary>
+    public void Tint(float amount)
+    {
+        foreach (Renderer r in body.GetComponentsInChildren<Renderer>(true))
+        {
+            Material[] shared = r.sharedMaterials;
+            for (int i = 0; i < shared.Length; i++)
+            {
+                if (amount <= 0f || shared[i] == null) { r.SetPropertyBlock(null, i); continue; }
+                Color home = shared[i].HasProperty("_BaseColor") || shared[i].HasProperty("_Color") ? shared[i].color : Color.white;
+                Color color = Color.Lerp(home, new Color(2.6f, 0.28f, 0.22f, 1f), amount);
+                MaterialPropertyBlock block = new MaterialPropertyBlock();
+                block.SetColor("_BaseColor", color);
+                block.SetColor("_Color", color);
+                r.SetPropertyBlock(block, i);
+            }
+        }
+    }
 
     public void Dispose()
     {

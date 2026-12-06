@@ -21,93 +21,128 @@ public static class PVAudio
         random = new System.Random(1234);
 
         // 低いうなり（場面ごとに強さを変える）
-        Drone(0f, 11f, 55f, 0.11f);
-        Drone(11f, 25f, 49f, 0.13f);
-        Drone(25f, 35f, 55f, 0.07f);
-        Drone(35f, 38.5f, 41f, 0.12f);
-        Drone(46f, 51.5f, 49f, 0.09f);
-        Drone(51.5f, 53.25f, 37f, 0.08f);
-        Drone(55f, 60f, 55f, 0.10f);
+        Drone(0f, 8f, 55f, 0.11f);
+        Drone(8f, 18f, 49f, 0.13f);
+        Drone(18f, 31f, 55f, 0.07f);
+        Drone(31f, 34f, 41f, 0.12f);
+        Drone(40.5f, 45f, 41f, 0.1f);
+        Drone(45f, 49.5f, 49f, 0.09f);
+        Drone(49.5f, 54f, 44f, 0.1f);
+        Drone(54f, 55.75f, 37f, 0.08f);
+        Drone(57f, 64f, 55f, 0.10f);
 
-        // 0–6秒：リール
+        // 0–4.5秒：リール
         ReelRoll(0.6f, 3.4f);
         Thunk(2.1f); Thunk(2.75f); Thunk(3.4f);
-        Boom(2.4f, 0.35f);
+        Boom(1.9f, 0.35f);
 
-        // 6–11秒：部屋が組み上がる音
-        for (int i = 0; i < 16; i++) Impact(6.2f + i * 0.19f, 0.22f + i * 0.008f, 70f + i * 5f);
-        Boom(9.4f, 0.5f);
-        Riser(9.2f, 11f, 0.16f);
+        // 4.5–8秒：部屋が組み上がる音
+        for (int i = 0; i < 16; i++) Impact(4.65f + i * 0.135f, 0.22f + i * 0.008f, 70f + i * 5f);
+        Boom(6.9f, 0.5f);
+        Riser(6.75f, 8f, 0.16f);
 
-        // 11–15秒：到着
-        Boom(11.0f, 0.55f);
-        Bell(11.7f, 220f, 0.12f, 2.5f);
+        // 8–11秒：到着
+        Boom(8f, 0.55f);
+        Bell(8.55f, 220f, 0.12f, 2.5f);
 
-        // 15–25秒：足音と、拾う音
-        for (float t = 15.2f; t < 21.4f; t += 0.5f) Step(t, 0.28f);
-        for (float t = 21.6f; t < 23.2f; t += 0.55f) Step(t, 0.18f);
-        for (float t = 15f; t < 25f; t += 1.25f) Bass(t, 55f, 0.14f);
-        Blip(23.5f, 660f, 0.12f);
-        Coin(23.95f, 0.35f);
+        // 11–18秒：足音と、拾う音
+        for (float t = 11.2f; t < 15f; t += 0.5f) Step(t, 0.28f);
+        for (float t = 15.1f; t < 16.4f; t += 0.55f) Step(t, 0.18f);
+        for (float t = 11f; t < 18f; t += 1.25f) Bass(t, 55f, 0.14f);
+        Blip(16.7f, 660f, 0.12f);
+        Coin(17.1f, 0.35f);
 
-        // 25–35秒：スロット（ゲームで鳴る音と同じ。時刻は PVDirector.Gamble と SlotWinEffects に合わせる）
-        for (float t = 25.2f; t < 26.4f; t += 0.55f) Step(t, 0.2f);
-        Game(SlotSynth.Sound.Start, 26.5f);
-        Game(SlotSynth.Sound.Lever, 27.35f);
-        Game(SlotSynth.Sound.SpinLoop, 27.35f, 0f, 0.5f, 2.65f);
-        for (int i = 0; i < 3; i++) Game(SlotSynth.Sound.ReelStop, 28.7f + i * 0.65f, -i);
-        Game(SlotSynth.Sound.Blip, 29.35f, -7f, 0.55f);
-        Game(SlotSynth.Sound.Blip, 30.0f, -3f, 0.55f);
+        // 18–26秒：スロット（ゲームで鳴る音と同じ。時刻は PVDirector.Gamble と SlotWinEffects に合わせる）
+        Game(SlotSynth.Sound.Start, 18f);
+        Game(SlotSynth.Sound.Lever, 18.35f);
+        Game(SlotSynth.Sound.SpinLoop, 18.35f, 0f, 0.5f, 2.65f);
+        for (int i = 0; i < 3; i++) Game(SlotSynth.Sound.ReelStop, 19.7f + i * 0.65f, -i);
+        Game(SlotSynth.Sound.Blip, 20.35f, -7f, 0.55f);
+        Game(SlotSynth.Sound.Blip, 21.0f, -3f, 0.55f);
         float[] notes = { -5f, -4f, -2f };
-        for (int i = 0; i < 3; i++) Game(SlotSynth.Sound.Blip, 30.18f + i * 0.27f, notes[i]);
-        Game(SlotSynth.Sound.Blip, 30.99f, 3f);
-        Game(SlotSynth.Sound.Blip, 31.26f, 4f);
+        for (int i = 0; i < 3; i++) Game(SlotSynth.Sound.Blip, 21.18f + i * 0.27f, notes[i]);
+        Game(SlotSynth.Sound.Blip, 21.99f, 3f);
+        Game(SlotSynth.Sound.Blip, 22.26f, 4f);
         for (float t = 0f; t < 1.3f; t += Mathf.Lerp(0.075f, 0.035f, t / 1.3f))
-            Game(SlotSynth.Sound.Tick, 31.53f + t, Mathf.Lerp(-3f, 12f, t / 1.3f), 0.55f);
-        Game(SlotSynth.Sound.Payout, 32.83f, 0f, 0.45f);
-        Game(SlotSynth.Sound.Slam, 32.83f);
-        Game(SlotSynth.Sound.Jackpot, 32.83f, 0f, 0.8f, 0f, 35.0f);
-        for (int i = 0; i < 14; i++) Game(SlotSynth.Sound.Coin, 33.3f + i * 0.11f, (i * 5) % 7 - 3, 0.3f);
-        // 35–38.5秒：静寂と心音
-        for (float t = 35.3f; t < 38.3f; t += 0.95f) Heart(t, 0.5f);
-        Noise(36.45f, 0.25f, 0.18f, 0.35f);
-        Riser(37.2f, 38.5f, 0.28f);
+            Game(SlotSynth.Sound.Tick, 22.53f + t, Mathf.Lerp(-3f, 12f, t / 1.3f), 0.55f);
+        Game(SlotSynth.Sound.Payout, 23.83f, 0f, 0.45f);
+        Game(SlotSynth.Sound.Slam, 23.83f);
+        Game(SlotSynth.Sound.Jackpot, 23.83f, 0f, 0.8f, 0f, 26.0f);
+        for (int i = 0; i < 14; i++) Game(SlotSynth.Sound.Coin, 24.3f + i * 0.11f, (i * 5) % 7 - 3, 0.3f);
 
-        // 38.5–46秒：追跡と爆発（42.4 でサンタが立ち止まり、42.55 から振りかぶって、43.25 に投げる）
-        Stinger(38.5f, 0.35f);
-        for (float t = 38.5f; t < 44.1f; t += 0.375f) Impact(t, 0.38f, 60f);
-        for (float t = 38.7f; t < 42.4f; t += 0.31f) Step(t, 0.22f);
-        for (float t = 42.6f; t < 44.1f; t += 0.5f) Step(t, 0.16f);
-        Riser(42.55f, 43.25f, 0.2f);
-        Whoosh(43.2f, 0.45f);
-        for (float t = 38.5f; t < 44.1f; t += 0.75f) Bass(t, t < 41.5f ? 73.4f : 77.8f, 0.2f);
-        for (float t = 39.0f; t < 44.1f; t += 0.55f) Heart(t, 0.28f);
-        Riser(42.6f, 44.1f, 0.25f);
-        Explosion(44.1f, 0.95f);
-        Ring(44.3f, 1.6f, 0.07f);
+        // 26–31秒：人体賭博（選ぶ → 押し続ける → 回る → 外れ）
+        Real(GameSound.UiClick, 26.5f, 0.7f);
+        Real(GameSound.UiHover, 26.8f, 0.9f);
+        for (int i = 0; i < 6; i++) Blip(27.1f + i * 0.17f, 300f + i * 70f, 0.1f + i * 0.012f);
+        Riser(27.1f, 28.1f, 0.14f);
+        Game(SlotSynth.Sound.Lever, 28.1f);
+        Game(SlotSynth.Sound.SpinLoop, 28.2f, -3f, 0.5f, 1.2f);
+        for (int i = 0; i < 3; i++) Game(SlotSynth.Sound.ReelStop, 28.6f + i * 0.65f, -3f - i);
+        for (float t = 28.2f; t < 29.8f; t += 0.55f) Heart(t, 0.45f);
+        Stinger(29.9f, 0.4f);
+        Boom(29.9f, 0.6f);
 
-        // 46–51.5秒：仲間
-        for (float t = 46.1f; t < 49.7f; t += 0.36f) Impact(t, 0.25f, 65f);
-        for (float t = 46.2f; t < 49.7f; t += 0.23f) Step(t, 0.14f);
-        for (float t = 46f; t < 49.7f; t += 0.72f) Bass(t, 65.4f, 0.18f);
-        Whoosh(48.4f, 0.4f);
-        foreach (float t in new[] { 48.5f, 48.85f, 49.12f, 49.33f, 49.49f, 49.61f }) Blip(t, 1320f, 0.14f); // 箱の点滅
-        Explosion(49.7f, 0.7f);
+        // 31–34秒：静寂と心音
+        for (float t = 31.3f; t < 33.8f; t += 0.9f) Heart(t, 0.5f);
+        Noise(32.25f, 0.25f, 0.18f, 0.35f);
+        Riser(32.9f, 34f, 0.28f);
 
-        // 51.5–55秒：静けさ → 捕まる
-        for (float t = 51.7f; t < 52.9f; t += 0.55f) Step(t, 0.22f);
-        Heart(52.0f, 0.4f); Heart(52.75f, 0.5f);
-        Stinger(53.25f, 0.75f);
-        Explosion(53.25f, 0.5f);
-        Boom(54.2f, 0.6f);
+        // 34–40.5秒：追跡と爆発（36.9 でサンタが立ち止まり、37.05 から振りかぶって、37.75 に投げる）
+        Stinger(34f, 0.35f);
+        for (float t = 34f; t < 38.6f; t += 0.375f) Impact(t, 0.38f, 60f);
+        for (float t = 34f; t < 36.9f; t += 0.31f) Step(t, 0.22f);
+        for (float t = 37.1f; t < 38.6f; t += 0.5f) Step(t, 0.16f);
+        Riser(37.05f, 37.75f, 0.2f);
+        Whoosh(37.7f, 0.45f);
+        for (float t = 34f; t < 38.6f; t += 0.75f) Bass(t, t < 36f ? 73.4f : 77.8f, 0.2f);
+        for (float t = 34f; t < 38.6f; t += 0.55f) Heart(t, 0.28f);
+        Riser(37.1f, 38.6f, 0.25f);
+        Explosion(38.6f, 0.95f);
+        Ring(38.8f, 1.6f, 0.07f);
 
-        // 55–60秒：タイトル
-        ReelRoll(55.2f, 56.4f);
-        Thunk(55.1f + 0.0f); Thunk(55.75f); Thunk(56.4f);
-        Boom(56.4f, 0.85f);
+        // 40.5–45秒：ショットガン（42.5 に撃つ。43.75 に弾ける）
+        for (float t = 40.6f; t < 42.4f; t += 0.36f) Real(GameSound.EnemyStep1, t, 0.7f);
+        Real(GameSound.Bells, 40.7f, 0.35f);
+        Riser(41.2f, 42.45f, 0.18f);
+        Real(GameSound.Gunshot, 42.5f, 1f);
+        Boom(42.5f, 0.5f);
+        Real(GameSound.EnemyGrunt, 42.55f, 0.8f);
+        Real(GameSound.ReloadOpen, 42.95f, 0.8f);
+        Real(GameSound.ImpactWood, 43.15f, 0.9f);
+        Real(GameSound.Explosion, 43.75f, 0.45f);
+        Real(GameSound.Bells, 43.75f, 0.6f);
+        Coin(44.1f, 0.3f);
+        Real(GameSound.ReloadClose, 44.0f, 0.8f);
+
+        // 45–49.5秒：仲間
+        for (float t = 45f; t < 47.7f; t += 0.36f) Impact(t, 0.25f, 65f);
+        for (float t = 45f; t < 47.7f; t += 0.23f) Step(t, 0.14f);
+        for (float t = 45f; t < 47.7f; t += 0.72f) Bass(t, 65.4f, 0.18f);
+        Whoosh(46.4f, 0.4f);
+        foreach (float t in new[] { 46.5f, 46.85f, 47.12f, 47.33f, 47.49f, 47.61f }) Blip(t, 1320f, 0.14f); // 箱の点滅
+        Explosion(47.7f, 0.7f);
+
+        // 49.5–54秒：病院（手術）とショップ
+        Real(GameSound.SurgeryAssemble, 49.55f, 0.9f);
+        Real(GameSound.SurgeryDone, 51.4f, 0.9f);
+        Real(GameSound.Vend, 52.35f, 0.9f);
+        Coin(53.2f, 0.25f);
+
+        // 54–57秒：静けさ → 捕まる
+        for (float t = 54.0f; t < 54.9f; t += 0.55f) Step(t, 0.22f);
+        Heart(54.0f, 0.4f); Heart(54.75f, 0.5f);
+        Stinger(55.25f, 0.75f);
+        Explosion(55.25f, 0.5f);
+        Boom(56.2f, 0.6f);
+
+        // 57–64秒：タイトル（58.3 / 58.95 / 59.6 に止まり、60.3 にロゴ）
+        ReelRoll(57.35f, 59.6f);
+        Thunk(58.3f); Thunk(58.95f); Thunk(59.6f);
+        Coin(59.65f, 0.25f);
+        Boom(60.3f, 0.85f);
         float[] chord = { 110f, 164.8f, 220f, 261.6f, 329.6f };
-        foreach (float f in chord) Bell(56.45f, f, 0.1f, 3.4f);
-        Coin(57.9f, 0.18f);
+        foreach (float f in chord) Bell(60.35f, f, 0.1f, 3.5f);
+        Coin(61.8f, 0.18f);
 
         Finish(length);
         return mix;
@@ -150,6 +185,17 @@ public static class PVAudio
             if (loopSeconds > 0f) i %= clip.samples;
             if (i >= clip.samples) return 0f;
             return data[i * channels] * volume * Mathf.Min(1f, (total - t) / 0.05f);
+        });
+    }
+
+    /// <summary>ゲームの効果音（GameSynth が計算で作るもの）を重ねる</summary>
+    private static void Real(GameSound sound, float start, float volume)
+    {
+        float[] data = GameSynth.Build(sound);
+        Add(start, data.Length / (float)GameSynth.SampleRate, t =>
+        {
+            int i = (int)(t * GameSynth.SampleRate);
+            return i < data.Length ? data[i] * volume * 0.7f : 0f;
         });
     }
 
