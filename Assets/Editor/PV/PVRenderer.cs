@@ -13,7 +13,7 @@ using UnityEngine.Profiling;
 using UnityEngine.SceneManagement;
 
 /// <summary>
-/// PV（約60秒の紹介映像）を、Editor の中で1コマずつ描いて、音つきの MP4 に書き出す。再生（Play）はしない。
+/// PV（約60秒の紹介映像。時間割は PVDirector.Evaluate。時間割は PVDirector.Evaluate）を、Editor の中で1コマずつ描いて、音つきの MP4 に書き出す。再生（Play）はしない。
 ///   メニュー JackDead/PV/PVを書き出す       → Recordings/JACKDEAD_PV.mp4
 ///   メニュー JackDead/PV/静止画で確認する   → Recordings/preview/sheet.png
 /// 書き出しの間は SampleScene を開いて一時的に組み替える。シーンは保存せず（保存も止める）、終わったら元の開き方に戻す。
@@ -88,7 +88,7 @@ public static class PVRenderer
     [MenuItem("JackDead/PV/静止画で確認する")]
     private static void RenderPreview()
     {
-        Run(new[] { 3.5f, 8.5f, 13f, 18f, 23.5f, 28f, 33.5f, 37f, 41f, 45f, 49f, 53.5f, 58f });
+        Run(new[] { 3f, 7f, 10f, 13f, 16.5f, 24.5f, 28f, 32.5f, 37f, 42f, 47f, 51f, 55.5f, 59.5f });
     }
 
     [MenuItem("JackDead/PV/書き出しを中止する")]
@@ -124,6 +124,9 @@ public static class PVRenderer
         PVComposer composer = null;
         int progress = Progress.Start("PVを書き出し中");
         AssetDatabase.DisallowAutoRefresh();
+        // 準備中のシェーダーは描かれず、その部分が黒く欠けるので、書き出しの間はその場で作らせる
+        bool asyncShaders = ShaderUtil.allowAsyncCompilation;
+        ShaderUtil.allowAsyncCompilation = false;
 
         try
         {
@@ -159,6 +162,7 @@ public static class PVRenderer
             else
                 EditorSceneManager.OpenScene(GameScenePath, OpenSceneMode.Single);
             AssetDatabase.AllowAutoRefresh();
+            ShaderUtil.allowAsyncCompilation = asyncShaders;
         }
     }
 
