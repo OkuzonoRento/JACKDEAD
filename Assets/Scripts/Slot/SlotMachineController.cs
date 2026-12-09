@@ -76,6 +76,8 @@ public class SlotMachineController : MonoBehaviour
 
     [Tooltip("台の上に出す「×倍率」の文字（プレハブの子 RarityLabel）")]
     [SerializeField] private TMPro.TextMeshPro rarityLabel;
+    [Tooltip("台に貼った倍率の札（プレハブの子 Skin）。あるときは、台の上の文字は出さない")]
+    [SerializeField] private SlotRateSticker rateSticker;
     [Tooltip("当たりの演出の部品（プレハブの子 WinEffects）")]
     [SerializeField] private SlotWinEffects winEffects;
     private bool winEffectsReady; // 演出の部品を、位置を測って使える状態にした
@@ -148,10 +150,24 @@ public class SlotMachineController : MonoBehaviour
         return priceSource != null ? priceSource.ScaleToCurrentPrice(basePrice) : basePrice;
     }
 
+    private SlotButtonInteractable[] betButtons;
+
+    /// <summary>人体賭博は、この台の掛け金が払えなくなってから使える（所持金は全員で共通）</summary>
+    public bool IsBodyBetUnlocked
+    {
+        get
+        {
+            if (betButtons == null) betButtons = GetComponentsInChildren<SlotButtonInteractable>(true);
+            foreach (SlotButtonInteractable button in betButtons)
+                if (button != null && button.CanPayBet) return false;
+            return true;
+        }
+    }
+
     /// <summary>部位を賭けて回す。始められなければ false（部位は失わない）</summary>
     public bool OnBodyBet(BodyPart part)
     {
-        if (IsPlaying || IsPanelInUse || !IsVisualReady || playerController == null) return false;
+        if (IsPlaying || IsPanelInUse || !IsVisualReady || playerController == null || !IsBodyBetUnlocked) return false;
         if (playerController.Body.Get(part) == PartState.Lost) return false;
         StartCoroutine(PlayBodyBetSequence(part, BodyPrice(part)));
         return true;
@@ -312,6 +328,8 @@ public class SlotMachineController : MonoBehaviour
 
     private void Start()
     {
+        ShowRateSticker(); // タイトルの台のように、倍率を設定されない台にも、今の倍率を出す
+
         // MapGenerator の位置合わせが終わったあとの姿勢を、揺れ・拡大演出の基準にする
         if (machineBodyTransform != null)
         {
@@ -491,20 +509,34 @@ public class SlotMachineController : MonoBehaviour
 
     public float RarityMultiplier => slotRarityMultiplier;
 
-    /// <summary>この台の倍率を設定し、台の上に「×倍率」を表示する（高倍率ほど目立つ色）</summary>
+    /// <summary>この台の倍率を設定し、台の札（無ければ台の上の文字）に「×倍率」を表示する（高倍率ほど目立つ色）</summary>
     public void SetRarityMultiplier(float multiplier)
     {
         slotRarityMultiplier = Mathf.Max(0.1f, multiplier);
 
+        if (rateSticker != null)
+        {
+            ShowRateSticker();
+            if (rarityLabel != null) rarityLabel.gameObject.SetActive(false);
+            return;
+        }
         if (rarityLabel == null) return;
         rarityLabel.gameObject.SetActive(true);
         rarityLabel.text = $"×{slotRarityMultiplier:0.#}";
-        rarityLabel.color = slotRarityMultiplier >= 10f ? new Color(1f, 0.3f, 0.9f)
-            : slotRarityMultiplier >= 5f ? new Color(1f, 0.55f, 0.1f)
-            : slotRarityMultiplier >= 2f ? new Color(1f, 0.9f, 0.2f)
-            : slotRarityMultiplier >= 1f ? Color.white
-            : new Color(0.65f, 0.65f, 0.65f);
+        rarityLabel.color = RarityColor(slotRarityMultiplier);
     }
+
+    private void ShowRateSticker()
+    {
+        if (rateSticker != null) rateSticker.Show(slotRarityMultiplier, RarityColor(slotRarityMultiplier));
+    }
+
+    private static Color RarityColor(float multiplier) =>
+        multiplier >= 10f ? new Color(1f, 0.3f, 0.9f)
+        : multiplier >= 5f ? new Color(1f, 0.55f, 0.1f)
+        : multiplier >= 2f ? new Color(1f, 0.9f, 0.2f)
+        : multiplier >= 1f ? Color.white
+        : new Color(0.65f, 0.65f, 0.65f);
 
     private void LateUpdate()
     {

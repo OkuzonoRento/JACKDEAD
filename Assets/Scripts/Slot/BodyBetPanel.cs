@@ -87,9 +87,10 @@ public class BodyBetPanel : WorldScreen
         if (staked == this) staked = null;
     }
 
-    protected override bool CanUse() => machine != null && machine.IsVisualReady && !machine.IsPlaying;
+    protected override bool CanUse() => machine != null && machine.IsVisualReady && !machine.IsPlaying && machine.IsBodyBetUnlocked;
 
-    protected override bool CanStayOpen() => machine != null && !machine.IsPlaying;
+    // 開いている間に仲間が稼いで、掛け金が払えるようになったら閉じる
+    protected override bool CanStayOpen() => machine != null && !machine.IsPlaying && machine.IsBodyBetUnlocked;
 
     protected override void OnOpened()
     {
@@ -245,7 +246,13 @@ public class BodyBetPanel : WorldScreen
         SetActive(selectGroup, choosing || rolling);
         if (figure != null) figure.anchoredPosition = new Vector2(choosing || rolling ? figureSelectX : 0f, figure.anchoredPosition.y);
         if (titleText != null) titleText.text = Localization.T("人体賭博", "BODY BET");
-        if (touchText != null) touchText.alpha = Mathf.Repeat(time, 1.2f) < 0.8f ? 1f : 0.15f;
+        if (touchText != null && !choosing && !rolling)
+        {
+            // 掛け金が払える間は、鍵がかかっている
+            bool locked = machine != null && !machine.IsBodyBetUnlocked;
+            touchText.text = locked ? "<size=50%>" + Localization.T("掛け金が尽きたら解放", "UNLOCKS WHEN BROKE") : "TOUCH";
+            touchText.alpha = locked ? 0.75f : Mathf.Repeat(time, 1.2f) < 0.8f ? 1f : 0.15f;
+        }
 
         bool blink = Mathf.Repeat(time, 0.4f) < 0.24f;
         foreach (PartView view in parts)

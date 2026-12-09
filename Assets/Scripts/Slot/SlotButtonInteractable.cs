@@ -58,6 +58,9 @@ public class SlotButtonInteractable : MonoBehaviour, IInteractable
         }
     }
 
+    /// <summary>今の掛け金を払える（台が回せる状況かは問わない）</summary>
+    public bool CanPayBet => slotMachine != null && slotMachine.HasEnoughMoney(CurrentCost);
+
     private void Awake()
     {
         initialLocalPos = transform.localPosition;

@@ -89,7 +89,7 @@ public class TitleSlotMachine : MonoBehaviour
             b.enabled = false;
 
         foreach (TMPro.TextMeshPro t in machine.GetComponentsInChildren<TMPro.TextMeshPro>(true))
-            t.gameObject.SetActive(false);
+            if (t.GetComponentInParent<SlotRateSticker>(true) == null) t.gameObject.SetActive(false); // 倍率の札の数字は残す
     }
 
     // ───────── ライト ─────────
