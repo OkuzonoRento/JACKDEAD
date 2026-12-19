@@ -13,7 +13,7 @@ using UnityEngine.SceneManagement;
 /// </summary>
 public class TutorialController : MonoBehaviour
 {
-    public enum Step { Look, Move, Sprint, Jump, Crouch, PickUp, SwitchSlot, Throw, Carry, Slot, Depart }
+    public enum Step { Look, Move, Sprint, Jump, Crouch, Map, PickUp, SwitchSlot, Throw, Carry, Slot, Depart }
 
     [Header("画面の部品")]
     public GameObject ui;
@@ -46,6 +46,7 @@ public class TutorialController : MonoBehaviour
     private const float MoveMetres = 4f;
     private const float SprintSeconds = 1f;
     private const float CrouchSeconds = 1f;
+    private const float MapSeconds = 2f; // 地図を出したままにする時間（秒）
     private const float ItemCheckInterval = 0.5f;
     private const float ItemDistance = 1.6f; // 練習用のアイテムを出す、前方の距離（m）
     private const float SlotNearDistance = 4f; // この距離まで来たら、スロットの回し方を表示する（m）
@@ -274,6 +275,10 @@ public class TutorialController : MonoBehaviour
                 if (movement != null && movement.IsCrouching) progress += Time.deltaTime;
                 if (progress >= CrouchSeconds) achieved = true;
                 break;
+            case Step.Map:
+                if (MapScreen.IsOpen) progress += Time.deltaTime;
+                if (progress >= MapSeconds) achieved = true;
+                break;
             case Step.PickUp:
                 if (count > 0) achieved = true;
                 break;
@@ -485,6 +490,11 @@ public class TutorialController : MonoBehaviour
                 title = Localization.T("しゃがむ", "CROUCH");
                 text = Localization.T($"{Key("Crouch")} を押している間はしゃがむ。\n敵に見つかりにくくなる（懐中電灯は消える）。",
                     $"HOLD {Key("Crouch")} TO CROUCH.\nYOU ARE HARDER TO SPOT (THE FLASHLIGHT TURNS OFF).");
+                break;
+            case Step.Map:
+                title = Localization.T("地図を見る", "CHECK THE MAP");
+                text = Localization.T($"{Key("Map")} を押している間、手元に地図が出る。\n青い丸が自分で、向いている方が上。\n入った部屋は、中の様子が描かれる。",
+                    $"HOLD {Key("Map")} TO LOOK AT THE MAP.\nTHE BLUE DOT IS YOU, AND UP IS WHERE YOU FACE.\nROOMS YOU ENTER GET DRAWN IN.");
                 break;
             case Step.PickUp:
                 string name = practiceItem != null ? practiceItem.ItemName : "";
